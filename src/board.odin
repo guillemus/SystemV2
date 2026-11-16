@@ -128,7 +128,7 @@ card :: proc(nid: Note_Id, x, y: f32, draw: bool) -> f32 {
 	cid := id("card", int(nid))
 	if clicked(cid, r) do open_note(nid)
 	right_click(cid, r, nid)
-	if is_active(cid) && ui.dragging && !app.drag.active && app.drag.col == 0 && !n.done {
+	if is_active(cid) && ui.dragging && plat.down && !app.drag.active && app.drag.col == 0 && !n.done {
 		app.drag = {card = nid, grab = ui.press_at - {x, y}, size = {CARD_W, h}, active = true, list = n.parent, index = -1}
 	}
 	old := batch.alpha
@@ -201,44 +201,62 @@ columns :: proc(b: Note_Id, lists: []Note_Id, area: Rect) {
 	y0 := area.y + 4
 	max_h := area.height - 4 - 22
 
-	if app.drag.active {
+	lifted := app.drag.active || app.drag.col != 0
+	if lifted {
 		ui.cursor = .Grabbing
-		app.drag.index = -1
+		lean(&app.drag)
+		// Held near either edge, the board scrolls that way.
+		EDGE :: 80
+		if f := (area.x + EDGE - plat.mouse.x) / EDGE; f > 0 do app.board_x_to -= 900 * min(f, 1) * f32(ui.dt)
+		if f := (plat.mouse.x - (area.x + area.width - EDGE)) / EDGE; f > 0 do app.board_x_to += 900 * min(f, 1) * f32(ui.dt)
+		app.board_x_to = clamp(app.board_x_to, 0, max_x)
 	}
+	// A card let go lands where the frame before found room for it, or goes
+	// back where it was.
+	if app.drag.active && !plat.down {
+		if app.drag.index >= 0 do move_card(app.drag.card, app.drag.list, app.drag.index)
+		app.drop = {card = app.drag.card, from = plat.mouse - app.drag.grab, size = app.drag.size, tilt = app.drag.tilt}
+		app.drag = {}
+	}
+	if app.drag.active do app.drag.index = -1
+
 	// A dragged list leaves a gap where it would land: before the first
 	// other list whose left edge is right of its own.
-	gx := plat.mouse.x - app.drag.grab.x
+	gp := plat.mouse - app.drag.grab
 	target := -1
 	if app.drag.col != 0 {
-		ui.cursor = .Grabbing
 		target = 0
 		j := 0
 		for l in lists {
 			if l == app.drag.col do continue
-			if x0 + f32(j) * STEP < gx do target = j + 1
+			if x0 + f32(j) * STEP < gp.x do target = j + 1
 			j += 1
 		}
-	}
-	slot := 0
-	for l in lists {
-		if l == app.drag.col do continue
-		if slot == target do slot += 1
-		cx := x0 + f32(slot) * STEP
-		column(l, cx, y0, max_h, cx + COL_W < area.x || cx > area.x + area.width)
-		slot += 1
-	}
-	if target >= 0 {
-		placeholder({x0 + f32(target) * STEP, y0, COL_W, app.drag.size.y}, 12)
-		shadow({gx, y0, COL_W, app.drag.size.y}, 12, {0, 14}, 32, 0, {0, 0, 0, 140})
-		app.drag.size.y = column(app.drag.col, gx, y0, max_h, false)
 		if !plat.down {
 			move_list(app.drag.col, b, target)
+			app.drop = {col = app.drag.col, from = gp, size = app.drag.size, tilt = app.drag.tilt}
 			app.drag = {}
+			target = -1
 		}
 	}
+	shown := app.drop.col != 0 ? children(b, .List) : lists
+	app.drop.seen = false
+	slot := 0
+	for l in shown {
+		if l == app.drag.col do continue
+		if slot == target do slot += 1
+		cx := x0 + glide(id("col-x", int(l)), f32(slot) * STEP)
+		slot += 1
+		if l == app.drop.col {
+			app.drop.to, app.drop.seen = {cx, y0}, true
+			continue
+		}
+		column(l, cx, y0, max_h, cx + COL_W < area.x || cx > area.x + area.width)
+	}
+	if target >= 0 do placeholder({x0 + glide(id("col-gap", int(b)), f32(target) * STEP), y0, COL_W, app.drag.size.y}, 12)
 
 	// A list to add.
-	ax := x0 + f32(len(lists)) * STEP
+	ax := x0 + glide(id("add-list-x", int(b)), f32(len(shown)) * STEP)
 	ar := Rect{ax, y0, COL_W, 40}
 	aid := id("add-list", int(b))
 	if clicked(aid, ar) do add_list(b)
@@ -250,16 +268,70 @@ columns :: proc(b: Note_Id, lists: []Note_Id, area: Rect) {
 
 	hscrollbar(id("board-hbar"), {area.x + 8, area.y + area.height - 10, area.width - 16, 6}, area.width, content_w, &app.board_x, &app.board_x_to)
 
-	if app.drag.active {
-		if !plat.down {
-			if app.drag.index >= 0 do move_card(app.drag.card, app.drag.list, app.drag.index)
-			app.drag = {}
-		} else {
-			p := plat.mouse - app.drag.grab
-			shadow({p.x, p.y, app.drag.size.x, app.drag.size.y}, 9, {0, 14}, 32, 0, {0, 0, 0, 140})
-			card(app.drag.card, p.x, p.y, true)
-		}
+	lifted_h = max_h
+}
+
+@(private = "file")
+lifted_h: f32 // how tall a list may be, for drawing one lifted
+
+// board_lifted draws what's held, and what was just let go, over everything
+// else on screen, the app's own bars included, and unclipped.
+board_lifted :: proc() {
+	if app.screen != .Board || app.view != .Board do return
+	old := batch.clip
+	batch.clip = {}
+	defer batch.clip = old
+	gp := plat.mouse - app.drag.grab
+	if app.drag.col != 0 {
+		first := len(batch.verts)
+		shadow({gp.x, gp.y, COL_W, app.drag.size.y}, 12, {0, 18}, 40, 0, {0, 0, 0, 150})
+		app.drag.size.y = column(app.drag.col, gp.x, gp.y, lifted_h, false)
+		rotate(first, gp + app.drag.size / 2, app.drag.tilt)
 	}
+	if app.drag.active {
+		first := len(batch.verts)
+		shadow({gp.x, gp.y, app.drag.size.x, app.drag.size.y}, 9, {0, 16}, 36, 0, {0, 0, 0, 150})
+		card(app.drag.card, gp.x, gp.y, true)
+		rotate(first, gp + app.drag.size / 2, app.drag.tilt)
+	}
+	fly(lifted_h)
+}
+
+// lean tilts what's held a little, right side up: more as it's swung left,
+// less as it's swung right.
+@(private = "file")
+lean :: proc(d: ^Drag) {
+	if d.last == {} do d.last = plat.mouse
+	if ui.dt > 0 do ease(&d.vx, (plat.mouse.x - d.last.x) / f32(ui.dt), 8)
+	d.last = plat.mouse
+	ease(&d.tilt, clamp(-3 + d.vx * 0.003, -6, -1), 14)
+}
+
+// fly takes a card or list let go from where it was dropped to its place,
+// straightening as it goes.
+@(private = "file")
+fly :: proc(max_h: f32) {
+	d := &app.drop
+	if d.card == 0 && d.col == 0 do return
+	if !d.seen {
+		d^ = {}
+		return
+	}
+	d.t = min(d.t + f32(ui.dt) / 0.2, 1)
+	ui.busy = true
+	e := 1 - (1 - d.t) * (1 - d.t) * (1 - d.t)
+	p := d.from + (d.to - d.from) * e
+	first := len(batch.verts)
+	a := u8(150 * (1 - e))
+	if d.col != 0 {
+		shadow({p.x, p.y, COL_W, d.size.y}, 12, {0, 18}, 40, 0, {0, 0, 0, a})
+		d.size.y = column(d.col, p.x, p.y, max_h, false)
+	} else {
+		shadow({p.x, p.y, d.size.x, d.size.y}, 9, {0, 16}, 36, 0, {0, 0, 0, a})
+		card(d.card, p.x, p.y, true)
+	}
+	rotate(first, p + d.size / 2, d.tilt * (1 - e))
+	if d.t >= 1 do d^ = {}
 }
 
 // add_list makes a list at the end of board b, scrolls to it and names it.
@@ -313,7 +385,7 @@ column :: proc(l: Note_Id, x, y, max_h: f32, offscreen: bool) -> f32 {
 	vis := min(h, max_h)
 	if offscreen do return vis
 
-	col := Rect{x, y, COL_W, vis}
+	col := Rect{x, y, COL_W, glide(id("col-h", int(l)), vis)}
 	rrect(col, 12, target >= 0 ? hex(0x16171d) : SURFACE)
 
 	// Head. Dragging it, or the name, moves the list; clicking the name
@@ -325,7 +397,7 @@ column :: proc(l: Note_Id, x, y, max_h: f32, offscreen: bool) -> f32 {
 	pressed(hid, head)
 	right_click(hid, head, l)
 	if ui.hot == hid do ui.cursor = .Grab
-	if (is_active(hid) || is_active(fid)) && ui.dragging && app.drag.col == 0 && !app.drag.active && !focused(fid) {
+	if (is_active(hid) || is_active(fid)) && ui.dragging && plat.down && app.drag.col == 0 && !app.drag.active && !focused(fid) {
 		app.drag = {col = l, grab = ui.press_at - {x, y}, size = {COL_W, 0}, index = -1}
 	}
 	rrect({x + 14, cy - 4, 8, 8}, 3, TINTS[n.tint])
@@ -362,22 +434,33 @@ column :: proc(l: Note_Id, x, y, max_h: f32, offscreen: bool) -> f32 {
 	}
 	sy := scroll_begin(sid, body)
 	top, bottom := batch.clip.y, batch.clip.y + batch.clip.height
-	cy = y + 2 + 36 + 8 - sy
+	// Places are kept from the top of the list's content, so cards glide
+	// when one makes room but not when the list scrolls.
+	base := y + 2 + 36 + 8 - sy
+	at_y := proc(key: Id, base, cy: f32) -> f32 {return base + glide(key, cy)}
+	cy = 0
 	k := 0
 	for t, i in open {
 		if hs[i] == 0 do continue
 		if k == target {
-			placeholder({x + 8, cy, CARD_W, app.drag.size.y})
+			placeholder({x + 8, at_y(id("card-gap", int(l)), base, cy), CARD_W, app.drag.size.y})
 			cy += app.drag.size.y + 8
 		}
-		if cy + hs[i] >= top && cy <= bottom do card(t, x + 8, cy, true)
+		ty := at_y(id("card-y", int(t)), base, cy)
+		if t == app.drop.card {
+			app.drop.to, app.drop.seen = {x + 8, ty}, true
+		} else if ty + hs[i] >= top && ty <= bottom {
+			card(t, x + 8, ty, true)
+		}
 		cy += hs[i] + 8
 		k += 1
 	}
 	if k == target && target >= 0 {
-		placeholder({x + 8, cy, CARD_W, app.drag.size.y})
+		placeholder({x + 8, at_y(id("card-gap", int(l)), base, cy), CARD_W, app.drag.size.y})
 		cy += app.drag.size.y + 8
 	}
+	// What's below the open cards moves as one.
+	cy = at_y(id("col-tail", int(l)), base, cy)
 	if adding do cy += add_card(l, x + 8, cy) + 8
 	if len(done) > 0 {
 		text(x + 14, cy + 8, "DONE", style(.Semibold, 11, FAINT, 0.88), 1.45)

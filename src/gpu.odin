@@ -71,7 +71,7 @@ gpu_init :: proc() {
 	gpu.white = texture_make(1, 1, white[:])
 
 	vs := shader("vs2d", .VERTEX, 0, 1)
-	fs := shader("fs2d", .FRAGMENT, 1, 0)
+	fs := shader("fs2d", .FRAGMENT, 1, 1)
 
 	vb := []sdl.GPUVertexBufferDescription{{slot = 0, pitch = size_of(Vertex), input_rate = .VERTEX}}
 	attrs := []sdl.GPUVertexAttribute {
@@ -267,6 +267,13 @@ gpu_frame :: proc(clear_color: Color) {
 				sc = {x0, y0, x1 - x0, y1 - y0}
 				if sc.w == 0 || sc.h == 0 do continue
 			}
+			// A turned command clips in the shader, in its own unturned frame.
+			cu := [12]f32{0, 0, -1, 0, 0, 0, 0, 1, d, 0, 0, 0}
+			if c.turn != {} {
+				if c.clip != {} do cu = {c.clip.x, c.clip.y, c.clip.width, c.clip.height, c.turn.x, c.turn.y, c.turn.z, c.turn.w, d, 0, 0, 0}
+				sc = full
+			}
+			sdl.PushGPUFragmentUniformData(cb, 0, &cu, size_of(cu))
 			sdl.SetGPUScissor(rp, sc)
 			tex := c.tex != nil ? c.tex : gpu.white.gpu
 			sb := sdl.GPUTextureSamplerBinding{tex, gpu.linear}
@@ -378,7 +385,18 @@ static float erf_approx(float x) {
 	return s - s / (t * t);
 }
 
-fragment float4 fs2d(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler s [[sampler(0)]]) {
+struct Clip {
+	float4 rect; // in points; a negative width for none
+	float4 turn; // centre, sine, cosine
+	float4 screen; // density
+};
+
+fragment float4 fs2d(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler s [[sampler(0)]], constant Clip &clip [[buffer(0)]]) {
+	if (clip.rect.z >= 0.0) {
+		float2 d = in.pos.xy / clip.screen.x - clip.turn.xy;
+		float2 p = clip.turn.xy + float2(d.x * clip.turn.w + d.y * clip.turn.z, -d.x * clip.turn.z + d.y * clip.turn.w);
+		if (p.x < clip.rect.x || p.y < clip.rect.y || p.x >= clip.rect.x + clip.rect.z || p.y >= clip.rect.y + clip.rect.w) discard_fragment();
+	}
 	int kind = int(in.mode.x + 0.5);
 	if (kind == 1) {
 		float d = rrect_dist(in.local, in.shape);

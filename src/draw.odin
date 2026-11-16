@@ -33,6 +33,7 @@ Draw_Cmd :: struct {
 	clip:  Rect, // zero means the whole window
 	first: u32,
 	count: u32,
+	turn:  Vec4, // turned about (x, y) by an angle of this sine and cosine; zero for none
 }
 
 Batch :: struct {
@@ -58,8 +59,8 @@ cmd_for :: proc(tex: ^sdl.GPUTexture) {
 	n := len(batch.cmds)
 	if n > 0 {
 		c := &batch.cmds[n - 1]
-		if c.tex == tex && c.clip == batch.clip do return
-		if c.count == 0 {
+		if c.tex == tex && c.clip == batch.clip && c.turn == {} do return
+		if c.count == 0 && c.turn == {} {
 			c.tex, c.clip = tex, batch.clip
 			return
 		}
@@ -215,6 +216,32 @@ image :: proc(tex: Texture, src: Rect, dst: Rect, c: Color, kind: f32 = 0) {
 	u0, v0 := src.x / tw, src.y / th
 	u1, v1 := (src.x + src.width) / tw, (src.y + src.height) / th
 	quad(corners(dst), {{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}}, {c, c, c, c}, {}, {}, {kind, 0, 0, 0}, tex.gpu)
+}
+
+// rotate turns what was drawn since vertex first by deg degrees around c,
+// as a card lifted off the board tilts. Its clips can't turn with it as
+// scissors, so its commands carry the turn and the shader clips them.
+rotate :: proc(first: int, c: Vec2, deg: f32) {
+	if deg == 0 do return
+	rad := deg * math.PI / 180
+	sn, cs := math.sin(rad), math.cos(rad)
+	for &v in batch.verts[first:] {
+		d := v.pos - c
+		v.pos = c + {d.x * cs - d.y * sn, d.x * sn + d.y * cs}
+	}
+	f := u32(first)
+	for i := 0; i < len(batch.cmds); i += 1 {
+		cmd := &batch.cmds[i]
+		if cmd.first + cmd.count <= f do continue
+		if cmd.first < f {
+			rest := cmd^
+			rest.first, rest.count = f, cmd.first + cmd.count - f
+			cmd.count = f - cmd.first
+			inject_at(&batch.cmds, i + 1, rest)
+			continue
+		}
+		cmd.turn = {c.x, c.y, sn, cs}
+	}
 }
 
 // clip_push limits drawing to r, within the clip already set, until clip_pop.

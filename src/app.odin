@@ -55,6 +55,7 @@ App :: struct {
 	board_x_to:   f32, // and where that is gliding to
 	show_list:    Note_Id, // a list just made, scrolled into view
 	drag:         Drag,
+	drop:         Drop,
 	tree_drag:    Tree_Drag,
 	list_menu:    Note_Id, // the task whose "Move to list" menu is open
 	list_at:      Vec2,
@@ -87,6 +88,19 @@ Drag :: struct {
 	list:   Note_Id, // the list it would drop into
 	index:  int, // and before which card there
 	active: bool,
+	tilt:   f32, // degrees, leaning into the way it moves
+	vx:     f32, // how fast it moves sideways, points a second
+	last:   Vec2,
+}
+
+// A card or list let go, flying from the mouse to where it landed.
+Drop :: struct {
+	card, col: Note_Id,
+	from, to:  Vec2,
+	size:      Vec2,
+	tilt:      f32,
+	t:         f32, // 0 to 1
+	seen:      bool, // its place was found this frame
 }
 
 app: App

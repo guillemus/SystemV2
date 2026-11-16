@@ -96,6 +96,7 @@ frame :: proc() {
 	}
 	sidebar()
 	top_bar()
+	board_lifted()
 	list_menu()
 	context_menu()
 	link_suggest_draw()

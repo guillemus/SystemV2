@@ -23,6 +23,12 @@ UI :: struct {
 	wake_at:                     f64, // and otherwise wake by then, 0 for never
 	frame:                       u64,
 	scroll_stack:                [dynamic]Id, // the scroll regions being drawn, innermost last
+	glides:                      map[Id]Glide,
+}
+
+Glide :: struct {
+	v:     f32,
+	frame: u64,
 }
 
 Scroll :: struct {
@@ -241,6 +247,17 @@ scroll_reset :: proc(sid: Id) {
 
 // ease moves v toward target, framerate independent, and keeps frames coming
 // until it's there.
+// glide eases a place that jumps, such as a card's when another makes room
+// above it. Something not drawn in the frame before starts where it is.
+glide :: proc(key: Id, target: f32, speed: f32 = 22) -> f32 {
+	g, ok := ui.glides[key]
+	if !ok || g.frame + 1 < ui.frame do g.v = target
+	else do ease(&g.v, target, speed)
+	g.frame = ui.frame
+	ui.glides[key] = g
+	return g.v
+}
+
 ease :: proc(v: ^f32, target: f32, speed: f32 = 18) {
 	if abs(v^ - target) < 0.002 {
 		v^ = target
