@@ -5,7 +5,7 @@ import "core:slice"
 import "core:strings"
 
 // The search palette, ⌘K from anywhere: tasks, notes and days that hold the
-// query, grouped, over a dimmed screen. Enter opens one, a task in the peek;
+// query, grouped, over a dimmed screen. Enter opens one;
 // ⌘Enter puts a task on Today.
 
 PALETTE_W :: 680
@@ -57,7 +57,6 @@ search_palette :: proc() {
 	fill(scrim, {0, 0, 0, u8(115 * t)})
 	sid := id("search-scrim")
 	if clicked(sid, scrim, .Default) do close_search()
-	block(scrim)
 
 	area := plat.w - 251 - 252
 	px := f32(int(251 + area / 2 - PALETTE_W / 2 + 0.5))
@@ -189,7 +188,7 @@ group_label :: proc(k: Hit_Kind) -> string {
 		case .Task:
 			return "ON TODAY"
 		case .Note:
-			return "FAVORITES"
+			return "RECENT"
 		case .Day:
 			return "DAYS"
 		}
@@ -219,20 +218,7 @@ hit_row :: proc(h: Hit, r: Rect, active: bool) {
 		draw_icon(.Sun, lx, cy - 7, 14, 14, MUTED)
 	}
 
-	// The first tag at the right.
 	right := r.x + r.width - 10
-	if h.nid != 0 {
-		tags := note(h.nid).tags
-		if tags.n > 0 && int(tags.ids[0]) < len(db.tags) {
-			tg := db.tags[tags.ids[0]]
-			st := style(.Regular, 12, MUTED)
-			right -= measure(tg.name, st)
-			mid_text(right, cy, tg.name, st, 1.45)
-			right -= 6 + 6
-			circle({right + 3, cy}, 3, TINTS[tg.tint])
-			right -= 10
-		}
-	}
 
 	tx := lx + 14 + 10
 	tw := right - tx
@@ -263,7 +249,7 @@ open_hit :: proc(h: Hit, to_today: bool) {
 			put_on_today(h.nid)
 			toast(fmt.tprintf("On Today: %s", note(h.nid).title))
 		} else {
-			open_peek(h.nid)
+			open_note(h.nid)
 		}
 	case .Note:
 		if note(h.nid).kind == .Board do go_board(h.nid)
@@ -370,16 +356,13 @@ task_meta :: proc(nid: Note_Id, why: string) -> string {
 		append(&parts, fmt.tprintf("in %s", note(n.parent).title))
 	case b != 0:
 		append(&parts, note(b).title, note(l).title)
-	case:
-		append(&parts, "Backlog")
+	case b == 0 && !n.done:
+		append(&parts, "No list")
 	}
 	if n.done && n.done_on != 0 do append(&parts, fmt.tprintf("done %s", day_label(n.done_on)))
 	if why != "" {
 		append(&parts, why)
 	} else {
-		if on_today(n) && !n.done && n.since != 0 && n.since < db.today {
-			append(&parts, fmt.tprintf("carried %d days", int(db.today - n.since) + 1))
-		}
 		if d, t := subtask_counts(nid); t > 0 do append(&parts, fmt.tprintf("%d of %d subtasks", d, t))
 	}
 	return strings.join(parts[:], " · ", context.temp_allocator)
@@ -393,7 +376,7 @@ find_notes :: proc(q: string, limit: int) {
 		why := ""
 		rank := 0
 		if q == "" {
-			if !n.favorite do continue
+			if n.updated < db.today - 7 do continue
 		} else if index_fold(n.title, q) < 0 {
 			why = line_with(n.body, q)
 			if why == "" do continue
@@ -444,7 +427,6 @@ title_of :: proc(nid: Note_Id) -> string {
 }
 
 // path_of is where a note sits in the tree: its parents' titles.
-@(private = "file")
 path_of :: proc(nid: Note_Id) -> string {
 	names := make([dynamic]string, context.temp_allocator)
 	p := note(nid).parent
@@ -455,7 +437,6 @@ path_of :: proc(nid: Note_Id) -> string {
 	return strings.join(names[:], " / ", context.temp_allocator)
 }
 
-@(private = "file")
 line_with :: proc(body, q: string) -> string {
 	at := index_fold(body, q)
 	if at < 0 do return ""

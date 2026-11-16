@@ -1,12 +1,11 @@
 package systemv2
 
 import "core:fmt"
-import "core:os"
-import "core:path/filepath"
 import "core:strings"
 
 // A task or a note shown whole: a header with where it lives, the document
-// (title, fields, body), and a rail with what links here and its files.
+// (title, body, subtasks or the notes inside), and a rail with what links
+// here.
 
 DOC_W :: 712
 RAIL_W :: 280
@@ -18,7 +17,6 @@ page_screen :: proc(r: Rect) {
 		return
 	}
 	n := note(nid)
-	take_files(nid)
 
 	view := Rect{r.x, r.y + 58, r.width, r.height - 58}
 	sid := id("main")
@@ -27,7 +25,6 @@ page_screen :: proc(r: Rect) {
 	dw := clamp(avail - RAIL_W - 48, 420, DOC_W)
 	x := r.x + 74
 	y := view.y + 34 - off
-	embed_owner = nid
 	h: f32
 	if n.kind == .Task do h = task_doc(nid, x, y, dw)
 	else do h = note_doc(nid, x, y, dw)
@@ -35,10 +32,7 @@ page_screen :: proc(r: Rect) {
 	scroll_end(sid, max(h, rh + 6) + 34 + 80)
 
 	page_header(nid, r)
-	page_menu(nid)
 }
-
-embed_owner: Note_Id
 
 // page_style is a page's body: 15px text, 20px headings.
 page_style :: proc() -> Doc_Style {
@@ -97,52 +91,12 @@ page_header :: proc(nid: Note_Id, r: Rect) {
 		}
 		for p in chain do if crumb(&x, cy, id("crumb-p", int(p)), note(p).title, cst) do open_note(p)
 	}
-	mid_text(x, cy, fit(n.title == "" ? "Untitled" : n.title, style(.Medium, 12.5, TEXT), r.x + r.width - 28 - 98 - x - 20), style(.Medium, 12.5, n.title == "" ? FAINT : TEXT), 1.45)
+	mid_text(x, cy, fit(n.title == "" ? "Untitled" : n.title, style(.Medium, 12.5, TEXT), r.x + r.width - 28 - 30 - x - 20), style(.Medium, 12.5, n.title == "" ? FAINT : TEXT), 1.45)
 
-	ax := r.x + r.width - 28 - 98
-	star := Rect{ax, cy - 15, 30, 30}
-	if icon_button(id("page-star", int(nid)), star, .Star, 15, n.favorite ? AMBER : MUTED) {
-		n.favorite = !n.favorite
-		touch(n)
-	}
-	if icon_button(id("page-link", int(nid)), {ax + 34, cy - 15, 30, 30}, .Link, 15, MUTED) {
-		clipboard_set(fmt.tprintf("[[%s]]", n.title))
-		toast("Link copied, paste it in any note")
-	}
-	more := Rect{ax + 68, cy - 15, 30, 30}
-	if icon_button(id("page-more", int(nid)), more, .More, 15, MUTED) do open_board_menu(.More, {more.x + 30 - 200, more.y + 36})
-}
-
-@(private = "file")
-page_menu :: proc(nid: Note_Id) {
-	if app.board_menu != .More do return
-	n := note(nid)
-	r := menu_begin(app.board_menu_at, 218, 12 + 2 * 31 + 1)
-	if r == {} do return
-	y := r.y + 6
-	if n.kind == .Task {
-		label := on_today(n) && !n.done ? "Take off Today" : "Put on Today"
-		if menu_option(id("more-today"), r.x + 6, y, label, false, {}, .Sun) {
-			if on_today(n) && !n.done do take_off_today(nid)
-			else do put_on_today(nid)
-			app.board_menu = .None
-		}
-	} else {
-		if menu_option(id("more-child"), r.x + 6, y, "New note inside", false, {}, .Plus) {
-			app.board_menu = .None
-			new_page(nid)
-		}
-	}
-	y += 31
-	fill({r.x + 6, y, 206, 1}, LINE)
-	y += 1
-	if menu_option(id("more-delete"), r.x + 6, y, "Delete", false, {}, .Trash, hex(0xf0616d)) {
-		app.board_menu = .None
-		title := n.title
-		delete_note(nid)
-		toast(fmt.tprintf("Deleted “%s”", title == "" ? "Untitled" : title))
-		go_back()
-		if app.screen == .Page && app.page == nid do go_today()
+	more := Rect{r.x + r.width - 28 - 30, cy - 15, 30, 30}
+	mid := id("page-more", int(nid))
+	if icon_button(mid, more, .More, 15, MUTED) {
+		app.menu = {nid = nid, line = -1, at = {more.x + 30 - 210, more.y + 36}, frame = ui.frame, open = true}
 	}
 }
 
@@ -158,40 +112,44 @@ task_doc :: proc(nid: Note_Id, x, y0, w: f32) -> f32 {
 	if tf.submitted do blur()
 	y += tf.height
 
-	// Fields: Today, its list, its tags.
+	// Where it is: on Today or not, and its list.
 	y += 14
 	at := x + 36
 	tid := id("page-today", int(nid))
-	if on_today(n) && !n.done {
-		tw := today_pill_width()
-		if clicked(tid, {at, y, tw, 20}) do take_off_today(nid)
-		today_pill(at, y)
-		at += tw + 6
-	} else if !n.done {
-		st := style(.Semibold, 11.5, ui.hot == tid ? ACCENT : FAINT)
-		tw := 7 + 11 + 4 + measure("Today", st) + 7
-		if clicked(tid, {at, y, tw, 20}) do put_on_today(nid)
-		rrect({at, y, tw, 20}, 5, SURFACE)
+	if !n.done && !is_subtask(nid) {
+		on := on_today(n)
+		st := style(.Semibold, 11.5, on ? ACCENT : ui.hot == tid ? TEXT : MUTED)
+		label := on ? "On Today" : "Put on Today"
+		tw := 7 + 11 + 4 + measure(label, st) + 7
+		if clicked(tid, {at, y, tw, 20}) {
+			if on do take_off_today(nid)
+			else do put_on_today(nid)
+		}
+		rrect({at, y, tw, 20}, 5, on ? with_alpha(ACCENT, 0.13) : SURFACE)
 		draw_icon(.Sun, at + 7, y + 4.5, 11, 11, st.color, 2)
-		mid_text(at + 22, y + 10, "Today", st)
+		mid_text(at + 22, y + 10, label, st)
 		at += tw + 6
 	}
-	if b, l := board_of(nid); l != 0 {
-		lw := list_pill(at, y, note(l).title, note(l).tint)
-		if clicked(id("page-list", int(nid)), {at, y, lw, 20}) do go_board(b)
-		at += lw + 6
+	if !is_subtask(nid) {
+		lid := id("page-list", int(nid))
+		if _, l := board_of(nid); l != 0 {
+			lw := list_pill(at, y, note(l).title, note(l).tint)
+			if clicked(lid, {at, y, lw, 20}) do open_list_menu(nid, {at, y + 24})
+		} else {
+			st := style(.Regular, 11.5, ui.hot == lid ? TEXT : MUTED)
+			lw := 7 + measure("Move to list…", st) + 7
+			if clicked(lid, {at, y, lw, 20}) do open_list_menu(nid, {at, y + 24})
+			rrect({at, y, lw, 20}, 5, SURFACE)
+			mid_text(at + 7, y + 10, "Move to list…", st)
+		}
 	}
-	tags_value(nid, at, y, lh = PAGE_LH)
 	y += 20 + 18
 
-	// Subtasks, done ones with their day.
 	subs := children(nid, .Task)
-	for s in subs do y += subtask_row(s, x, y, w, 1, .Day)
-	if len(subs) == 0 {
-		h, add := add_row(id("page-add-sub", int(nid)), x, y, "Add subtask")
-		if add do new_subtask(new_note(.Task, nid, ""), 1)
-		y += h
-	}
+	for s in subs do y += subtask_row(s, x, y, w, 1)
+	h, add := add_row(id("page-add-sub", int(nid)), x, y, "Add subtask")
+	if add do new_subtask(new_note(.Task, nid, ""), 1)
+	y += h
 
 	y += heading(x, y, "Notes", 30)
 	bf := field(id("page-body", int(nid)), x, y, w, n.body, page_style(), {placeholder = "Write anything", place_color = FAINT, multiline = true})
@@ -200,8 +158,8 @@ task_doc :: proc(nid: Note_Id, x, y0, w: f32) -> f32 {
 	y += max(bf.height, 15 * 1.65)
 
 	y += heading(x, y, "Log", 8)
-	y += log_input(nid, x, y, w, PAGE_LH)
-	y += log_entries(nid, x + 5, y + 16, w - 5, -1, true) + 16
+	y += log_input(nid, x, y, w)
+	y += log_entries(nid, x + 5, y + 16, w - 5) + 16
 	return y - y0
 }
 
@@ -221,48 +179,44 @@ note_doc :: proc(nid: Note_Id, x, y0, w: f32) -> f32 {
 	if tf.changed do set_text(&n.title, tf.text)
 	if tf.submitted do focus_later(id("page-body", int(nid)))
 	y += tf.height + 18
-
-	prop_label(x, y, .Tag, "Tags")
-	tags_value(nid, x + 108, y + 6, true, PAGE_LH)
-	y += 32 + 2
-	prop_label(x, y, .Calendar, "Created")
-	mid_text(x + 108, y + 16, day_label(n.created), style(.Regular, 13, TEXT), 1.45)
-	y += 32 + 2
-	fst := style(.Regular, 13, FAINT)
-	fid := id("add-field", int(nid))
-	if clicked(fid, {x, y, 110, 30}) do toast("Fields come with boards for now: a task's list, status and tags")
-	if ui.hot == fid do fst.color = MUTED
-	draw_icon(.Plus, x, y + 8, 14, 14, fst.color)
-	mid_text(x + 22, y + 15, "Add a field", fst, 1.45)
-	y += 30 + 12
-
 	bf := field(id("page-body", int(nid)), x, y, w, n.body, page_style(), {placeholder = "Write anything. [[ links a note, - makes a list, # a heading", place_color = FAINT, multiline = true})
 	if bf.link != "" do follow_link(bf.link)
 	if bf.changed do set_text(&n.body, bf.text)
 	y += max(bf.height, 15 * 1.65)
 
-	// The notes inside, two a row, and a card to make one.
-	y += heading(x, y, "Inside this note", 30) + 4
+	// The notes inside, a row each, and a way to make one.
 	kids := children(nid, .Page)
-	cw := (w - 8) / 2
-	for i in 0 ..= len(kids) {
-		cx := x + f32(i % 2) * (cw + 8)
-		cy := y + f32(i / 2) * (58 + 8)
-		if i < len(kids) {
-			k := note(kids[i])
-			if note_card(id("kid", int(kids[i])), cx, cy, cw, .Note_Lines, k.title == "" ? "Untitled" : k.title, excerpt(k.body)) do open_note(kids[i])
-		} else {
-			if note_card(id("kid-new", int(nid)), cx, cy, cw, .Plus, "New note inside", "notes nest as deep as you like") do new_page(nid)
-		}
+	if len(kids) > 0 do y += heading(x, y, "Inside", 30)
+	else do y += 18
+	for k in kids {
+		kn := note(k)
+		r := Rect{x - 8, y, w + 16, 34}
+		kid := id("kid", int(k))
+		if clicked(kid, r) do open_note(k)
+		right_click(kid, r, k)
+		if ui.hot == kid do rrect(r, 7, HOVER)
+		draw_icon(len(children(k, .Page)) > 0 ? .Folder : .Note, x, y + 10, 14, 14, MUTED)
+		tst := style(.Regular, 14, kn.title == "" ? FAINT : TEXT)
+		at := x + 24 + mid_text(x + 24, y + 17, fit(kn.title == "" ? "Untitled" : kn.title, tst, w * 0.5), tst, 1.45)
+		ex := excerpt(kn.body)
+		est := style(.Regular, 13, FAINT)
+		if ex != "" do mid_text(at + 12, y + 17, fit(ex, est, x + w - at - 12), est, 1.45)
+		y += 34
 	}
-	y += f32(len(kids) / 2 + 1) * (58 + 8) - 8
+	h, add := add_row(id("kid-new", int(nid)), x, y, "New note inside")
+	if add do new_page(nid)
+	y += h
 	return y - y0
 }
 
 // excerpt is a body's first line, its marks taken out.
 excerpt :: proc(body: string) -> string {
 	lo, hi := para_range(body, 0)
-	s := strip_prefix(body[lo:hi])
+	return unmark(strip_prefix(body[lo:hi]))
+}
+
+// unmark is text with its marks taken out, for a one-line preview.
+unmark :: proc(s: string) -> string {
 	out, _ := strings.remove_all(s, "**", context.temp_allocator)
 	out, _ = strings.remove_all(out, "[[", context.temp_allocator)
 	out, _ = strings.remove_all(out, "]]", context.temp_allocator)
@@ -270,47 +224,18 @@ excerpt :: proc(body: string) -> string {
 	return out
 }
 
-@(private = "file")
-note_card :: proc(cid: Id, x, y, w: f32, icon: Icon, title, sub: string) -> bool {
-	r := Rect{x, y, w, 58}
-	c := clicked(cid, r)
-	rrect(r, 9, ui.hot == cid ? hex(0x1f2027) : CARD)
-	draw_icon(icon, x + 12, y + 21.5, 15, 15, MUTED)
-	tw := w - 37 - 12
-	text(x + 37, y + 10, fit(title, style(.Regular, 13, TEXT), tw), style(.Regular, 13, TEXT), 1.45)
-	if sub != "" do text(x + 37, y + 10 + 18.85, fit(sub, style(.Regular, 12, MUTED), tw), style(.Regular, 12, MUTED), 1.45)
-	return c
-}
-
-// The rail: what links here, and the files.
+// The rail: what links here.
 
 @(private = "file")
 rail :: proc(nid: Note_Id, x, y0: f32) -> f32 {
 	y := y0
 	links := backlinks(nid)
+	if len(links) == 0 do return 0
 	y += rail_title(x, y, "Linked from", len(links))
-	if len(links) == 0 {
-		text(x + 8, y + 4, "Nothing links here yet", style(.Regular, 12, FAINT), 1.45)
-		y += 26
-	}
 	for b, i in links {
 		y += link_row(b, i, x, y) + 2
 	}
-	y += 22 - 2
-
-	files := file_lines(note(nid))
-	y += rail_title(x, y, "Files", len(files))
-	for f, i in files do y += file_row(f, nid, i, x, y) + 2
-	dst := style(.Regular, 13, FAINT)
-	did := id("drop-file", int(nid))
-	if clicked(did, {x, y, RAIL_W, 34}) do pick_files()
-	if ui.hot == did {
-		rrect({x, y, RAIL_W, 34}, 7, HOVER)
-		dst.color = MUTED
-	}
-	draw_icon(.Attach, x + 8, y + 10, 14, 14, dst.color)
-	mid_text(x + 29, y + 17, "Drop or pick any file", dst, 1.45)
-	return y + 34 - y0
+	return y - y0
 }
 
 @(private = "file")
@@ -336,8 +261,6 @@ link_row :: proc(b: Backlink, i: int, x, y: f32) -> f32 {
 		case b.from == 0:
 			go_today()
 			if b.day != db.today do app.day_open[b.day] = true
-		case note(b.from).kind == .Task && app.screen != .Page:
-			open_peek(b.from)
 		case:
 			open_note(b.from)
 		}
@@ -353,80 +276,64 @@ link_row :: proc(b: Backlink, i: int, x, y: f32) -> f32 {
 	return h
 }
 
-// A note's files are lines of "name|size · date|path".
-File_Line :: struct {
-	name, meta, path: string,
+// add_row is a quiet "+ label" row that does something when clicked.
+add_row :: proc(aid: Id, x, y: f32, label: string) -> (h: f32, click: bool) {
+	st := style(.Regular, 13.5, FAINT)
+	h = 10 + 13.5 * 1.45
+	r := Rect{x, y, 4 + 16 + 10 + measure(label, st) + 8, h}
+	click = clicked(aid, r)
+	if ui.hot == aid do st.color = MUTED
+	draw_icon(.Plus, x + 4, y + h / 2 - 8, 16, 16, st.color, 2)
+	mid_text(x + 30, y + h / 2, label, st, 1.45)
+	return
 }
 
-file_lines :: proc(n: ^Note) -> []File_Line {
-	out := make([dynamic]File_Line, context.temp_allocator)
-	for line in strings.split_lines(n.files, context.temp_allocator) {
-		if line == "" do continue
-		parts := strings.split(line, "|", context.temp_allocator)
-		f := File_Line{name = parts[0]}
-		if len(parts) > 1 do f.meta = parts[1]
-		if len(parts) > 2 do f.path = parts[2]
-		append(&out, f)
+// log_input is where a line goes onto a task's log: Enter adds it, dated
+// today. It's the same as writing it under the task on Today.
+log_input :: proc(nid: Note_Id, x, y, w: f32) -> f32 {
+	fid := id("log-input", int(nid))
+	lh: f32 = 1.65
+	ds := plain(style(.Regular, 13.5, TEXT), lh)
+	h: f32 = 16 + 13.5 * lh
+	r := Rect{x, y, w, h}
+	if hover(fid ~ 1, r) {
+		ui.cursor = .Text
+		if plat.pressed && !focused(fid) {
+			focus(fid, app.log_text)
+			ed.claimed = true
+		}
 	}
-	return out[:]
+	rrect(r, 8, SURFACE)
+	f := field(fid, x + 10, y + 8, w - 20, focused(fid) ? app.log_text : "", ds, {placeholder = "Write what happened, Enter adds it", place_color = MUTED})
+	if f.changed do set_ui(&app.log_text, f.text)
+	if f.submitted && len(app.log_text) > 0 {
+		add_log(nid, app.log_text)
+		set_ui(&app.log_text, "")
+		edit_set(fid, "")
+	}
+	return max(h, f.height + 16)
 }
 
-@(private = "file")
-file_row :: proc(f: File_Line, nid: Note_Id, i: int, x, y: f32) -> f32 {
-	r := Rect{x, y, RAIL_W, 44}
-	fid := id2("file", int(nid), i)
-	if clicked(fid, r) {
-		if f.path != "" do open_path(f.path)
-		else do toast(fmt.tprintf("%s isn't on this computer", f.name))
+// log_entries lists a task's log, newest day first, each line under its day.
+log_entries :: proc(nid: Note_Id, x, y0, w: f32) -> f32 {
+	y := y0
+	last: Day = -1
+	for li in logs_of(nid) {
+		l := &db.logs[li]
+		if l.day != last {
+			if last != -1 do y += 14
+			label := day_label(l.day)
+			if l.day == db.today do label = fmt.tprintf("%s · today", label)
+			text(x, y, label, style(.Semibold, 12.5, MUTED), 1.55)
+			y += 12.5 * 1.55 + 3
+			last = l.day
+		}
+		ds := Doc_Style{base = style(.Regular, 14, with_alpha(TEXT, 0.85)), lh = 1.55, rich = true, wrap = true, strong = TEXT, link_color = LINK, chips = true}
+		fid := id("log-entry", li)
+		f := field(fid, x, y, w, l.text, ds)
+		right_click(fid, {x, y, w, f.height}, 0, li)
+		log_edited(li, f)
+		y += f.height + 2
 	}
-	if ui.hot == fid do rrect(r, 7, HOVER)
-	ib := Rect{x + 8, y + 7, 30, 30}
-	rrect(ib, 7, SURFACE)
-	icon := Icon.Note_Lines
-	switch strings.to_lower(filepath.ext(f.name), context.temp_allocator) {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
-		icon = .Image
-	case ".har", ".json":
-		icon = .Graph
-	case ".html", ".js", ".ts", ".odin", ".css":
-		icon = .Code
-	}
-	draw_icon(icon, ib.x + 8, ib.y + 8, 14, 14, MUTED)
-	th: f32 = 13 * 1.45 + 11.5 * 1.45
-	ty := y + 22 - th / 2
-	text(x + 48, ty, fit(f.name, style(.Medium, 13, TEXT), RAIL_W - 56), style(.Medium, 13, TEXT), 1.45)
-	text(x + 48, ty + 13 * 1.45, fit(f.meta, style(.Regular, 11.5, MUTED), RAIL_W - 56), style(.Regular, 11.5, MUTED), 1.45)
-	return 44
-}
-
-open_path :: proc(path: string) {
-	url := strings.concatenate({"file://", path}, context.temp_allocator)
-	open_url(url)
-}
-
-// take_files attaches files dropped on the window, or picked, to the page.
-@(private = "file")
-take_files :: proc(nid: Note_Id) {
-	if len(plat.dropped) == 0 do return
-	n := note(nid)
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, n.files)
-	for p in plat.dropped {
-		size: i64 = 0
-		if fi, err := os.stat(p, context.temp_allocator); err == nil do size = fi.size
-		if len(b.buf) > 0 do strings.write_byte(&b, '\n')
-		fmt.sbprintf(&b, "%s|%s · %s|%s", filepath.base(p), human_size(size), day_short(db.today), p)
-	}
-	set_text(&n.files, strings.to_string(b))
-	toast(len(plat.dropped) == 1 ? "File attached" : fmt.tprintf("%d files attached", len(plat.dropped)))
-}
-
-human_size :: proc(n: i64) -> string {
-	switch {
-	case n >= 1 << 20:
-		return fmt.tprintf("%.1f MB", f64(n) / f64(1 << 20))
-	case n >= 1 << 10:
-		return fmt.tprintf("%d KB", n >> 10)
-	}
-	return fmt.tprintf("%d B", n)
+	return y - y0
 }

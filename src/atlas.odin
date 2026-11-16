@@ -1,8 +1,11 @@
 package systemv2
 
+import "core:slice"
+
 // One texture holds every glyph and icon drawn, rasterized on demand at the
-// exact device-pixel size it shows at, and packed in shelves. Its pixels live
-// here too; rows that changed go to the GPU once a frame, before drawing.
+// exact device-pixel size it shows at, and packed in shelves. It holds only
+// coverage, a byte a pixel. Its pixels live here too; rows that changed go to
+// the GPU once a frame, before drawing.
 
 ATLAS_SIZE :: 2048
 ATLAS_PAD :: 1
@@ -13,7 +16,7 @@ Shelf :: struct {
 
 Atlas :: struct {
 	tex:     Texture,
-	pixels:  []u8, // RGBA, white with coverage in alpha
+	pixels:  []u8, // coverage
 	shelves: [dynamic]Shelf,
 	top:     i32, // first row no shelf uses yet
 	dirty:   [2]i32, // rows to upload, from and to
@@ -23,10 +26,9 @@ Atlas :: struct {
 atlas: Atlas
 
 atlas_init :: proc() {
-	atlas.pixels = make([]u8, ATLAS_SIZE * ATLAS_SIZE * 4)
-	for i := 0; i < len(atlas.pixels); i += 4 do atlas.pixels[i], atlas.pixels[i + 1], atlas.pixels[i + 2] = 255, 255, 255
-	atlas.tex = texture_make(ATLAS_SIZE, ATLAS_SIZE, nil)
-	atlas.dirty = {0, ATLAS_SIZE}
+	atlas.pixels = make([]u8, ATLAS_SIZE * ATLAS_SIZE)
+	atlas.tex = texture_make(ATLAS_SIZE, ATLAS_SIZE, nil, .A8_UNORM)
+	atlas.dirty = {ATLAS_SIZE, 0}
 }
 
 // atlas_alloc finds room for a w by h bitmap; ok is false once the atlas is
@@ -48,14 +50,17 @@ atlas_alloc :: proc(w, h: i32) -> (x, y: i32, ok: bool) {
 	append(&atlas.shelves, Shelf{y = atlas.top, h = bh, x = w + ATLAS_PAD})
 	y = atlas.top
 	atlas.top += bh + ATLAS_PAD
+	// The GPU texture starts out undefined, so a new shelf uploads whole,
+	// padding included, for filtering at glyph edges to read zeros.
+	atlas.dirty = {min(atlas.dirty[0], y), max(atlas.dirty[1], atlas.top)}
 	return 0, y, true
 }
 
 // atlas_put copies a w by h coverage bitmap to x, y.
 atlas_put :: proc(x, y, w, h: i32, coverage: []u8) {
 	for j in 0 ..< h {
-		row := ((y + j) * ATLAS_SIZE + x) * 4
-		for i in 0 ..< w do atlas.pixels[row + i * 4 + 3] = coverage[j * w + i]
+		row := (y + j) * ATLAS_SIZE + x
+		copy(atlas.pixels[row:row + w], coverage[j * w:(j + 1) * w])
 	}
 	atlas.dirty = {min(atlas.dirty[0], y), max(atlas.dirty[1], y + h)}
 }
@@ -66,8 +71,8 @@ atlas_reset :: proc() {
 	clear(&atlas.shelves)
 	atlas.top = 0
 	atlas.full = false
-	for i := 3; i < len(atlas.pixels); i += 4 do atlas.pixels[i] = 0
-	atlas.dirty = {0, ATLAS_SIZE}
+	slice.zero(atlas.pixels)
+	atlas.dirty = {ATLAS_SIZE, 0}
 	clear(&glyph_cache)
 	clear(&icon_cache)
 }
@@ -75,6 +80,6 @@ atlas_reset :: proc() {
 atlas_flush :: proc() {
 	if atlas.dirty[1] <= atlas.dirty[0] do return
 	y0, y1 := atlas.dirty[0], atlas.dirty[1]
-	texture_update(atlas.tex, 0, y0, ATLAS_SIZE, y1 - y0, atlas.pixels[y0 * ATLAS_SIZE * 4:y1 * ATLAS_SIZE * 4])
+	texture_update(atlas.tex, 0, y0, ATLAS_SIZE, y1 - y0, atlas.pixels[y0 * ATLAS_SIZE:y1 * ATLAS_SIZE])
 	atlas.dirty = {ATLAS_SIZE, 0}
 }

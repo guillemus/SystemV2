@@ -37,13 +37,16 @@ Editor :: struct {
 	pending:     string, // text the next focus starts with, for fields opened by typing
 	select_all:  bool, // the next focus selects everything
 	caret_end:   bool, // the next focus puts the caret at the end
+	place_at:    int, // or here, -1 for not
+	place_x:     f32, // or under this x on screen, on its first or last line, -1 for not
+	place_last:  bool,
 	rect:        Rect,
 	caret_box:   Rect, // where the caret is on screen
 	link:        Link_Suggest,
 	follow:      Id, // the scroll region to bring the caret into view, this frame
 }
 
-ed: Editor
+ed := Editor{place_at = -1, place_x = -1}
 
 Field_Opts :: struct {
 	placeholder: string,
@@ -64,6 +67,7 @@ Field :: struct {
 	doc:       Doc,
 	caret_y:   f32, // the caret's line, from the field's top
 	backspace_empty: bool, // Backspace in an empty field
+	backspace_start: bool, // Backspace with the caret at the start of a field with text
 	up, down:  bool, // arrows past the first or last line
 	link:      string, // a link was clicked, to this title
 }
@@ -93,6 +97,25 @@ focus_later :: proc(fid: Id, select_all := false) {
 	ed.pending = "\x00"
 	ed.select_all = select_all
 	ed.caret_end = !select_all
+	ed.place_at = -1
+	ed.place_x = -1
+}
+
+// focus_at focuses fid as it's next drawn with the caret at byte at, or at
+// the end for -1.
+focus_at :: proc(fid: Id, at: int) {
+	focus_later(fid)
+	ed.place_at = at
+	ed.place_x = -1
+}
+
+// focus_x focuses fid as it's next drawn with the caret under screen x, on
+// its first line, or its last for coming up from below.
+focus_x :: proc(fid: Id, x: f32, last: bool) {
+	focus_later(fid)
+	ed.place_at = -1
+	ed.place_x = x
+	ed.place_last = last
 }
 
 blur :: proc() {
@@ -331,6 +354,8 @@ edit_keys :: proc(f: ^Field, opts: Field_Opts, rich: bool) {
 				delete_range(lo, hi)
 			} else if len(s) == 0 {
 				f.backspace_empty = true
+			} else if ed.caret == 0 {
+				f.backspace_start = true
 			} else if .Cmd in m {
 				pl, _ := para_range(s, ed.caret)
 				delete_range(pl == ed.caret ? prev_rune(s, pl) : pl, ed.caret)
@@ -340,7 +365,7 @@ edit_keys :: proc(f: ^Field, opts: Field_Opts, rich: bool) {
 				// Backspace right after "- " undoes the list item first.
 				pl, _ := para_range(s, ed.caret)
 				kind, pre, _ := para_kind(s[pl:])
-				if kind != .Text && kind != .Embed && ed.caret == pl + pre {
+				if kind != .Text && ed.caret == pl + pre {
 					delete_range(pl, pl + pre)
 				} else {
 					delete_range(prev_rune(s, ed.caret), ed.caret)
@@ -445,6 +470,8 @@ field :: proc(fid: Id, x, y, w: f32, text: string, ds: Doc_Style, opts: Field_Op
 		clear(&ed.buf)
 		append(&ed.buf, text)
 		ed.caret = len(ed.buf)
+		if ed.place_at >= 0 do ed.caret = min(ed.place_at, len(ed.buf))
+		ed.place_at = -1
 		ed.anchor = ed.select_all ? 0 : ed.caret
 		ed.pending = ""
 		ed.want_x = -1
@@ -476,6 +503,12 @@ field :: proc(fid: Id, x, y, w: f32, text: string, ds: Doc_Style, opts: Field_Op
 	d := layout(shown, ds, ds.wrap ? w : 1e9, reveal)
 	h := max(d.height, opts.min_h)
 	f.height = h
+	if is_focused && ed.place_x >= 0 && len(d.lines) > 0 {
+		ed.caret = hit_line(&d, ed.place_last ? len(d.lines) - 1 : 0, ed.place_x - x)
+		ed.anchor = ed.caret
+		ed.want_x = ed.place_x - x
+		ed.place_x = -1
+	}
 
 	r := Rect{x, y, w, h}
 	if is_focused do ed.rect = r

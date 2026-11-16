@@ -125,7 +125,7 @@ control_frame :: proc(work_ms: f64) {
 	for s in script.steps do delete(s)
 	clear(&script.steps)
 	for part in strings.split(asked, ";", context.temp_allocator) {
-		if p := strings.trim_space(part); p != "" do append(&script.steps, strings.clone(p))
+		if p := strings.trim_left_space(part); strings.trim_space(p) != "" do append(&script.steps, strings.clone(p))
 	}
 	delete(asked)
 	script.at = 0
@@ -166,7 +166,6 @@ control_step :: proc(cmd, arg: string) -> bool {
 			at = fmt.tprintf("page %q", note(app.page).title)
 		}
 		say("at %s", at)
-		if app.peek != 0 do say("peek %q", note(app.peek).title)
 		if app.search do say("searching %q in %v", app.query, app.scope)
 		say("focused field %v, hot %v, %d notes, %d log lines", ed.id != 0, ui.hot != 0, len(db.notes) - 1, len(db.logs))
 		say("window %.0fx%.0f points at %.2fx: a shot's pixels times %.2f are points", plat.w, plat.h, plat.density, 1 / plat.density)

@@ -7,9 +7,8 @@ import "core:unicode/utf8"
 // the same layout draws it, puts the caret and turns a click into a byte.
 //
 // A doc is source text split into paragraphs, one per line. With rich on, a
-// line's start makes it a heading ("# "), a bullet ("- "), a quote ("> ") or
-// an embed ("![[name]]"), and inside a line **bold**, `code` and [[links]]
-// are styled. The marks themselves take no room, except on the paragraph
+// line's start makes it a heading ("# "), a bullet ("- ") or a quote ("> "),
+// and inside a line **bold**, `code` and [[links]] are styled. The marks themselves take no room, except on the paragraph
 // being edited, where they show dimmed, the way Obsidian's live preview does.
 
 Run :: struct {
@@ -49,7 +48,6 @@ Para_Kind :: enum u8 {
 	Heading,
 	Bullet,
 	Quote,
-	Embed,
 }
 
 Para :: struct {
@@ -99,7 +97,6 @@ para_kind :: proc(s: string) -> (Para_Kind, int, string) {
 	if strings.has_prefix(s, "# ") do return .Heading, 2, ""
 	if strings.has_prefix(s, "- ") || strings.has_prefix(s, "* ") do return .Bullet, 2, ""
 	if strings.has_prefix(s, "> ") do return .Quote, 2, ""
-	if strings.has_prefix(s, "![[") && strings.has_suffix(s, "]]") do return .Embed, len(s), s[3:len(s) - 2]
 	return .Text, 0, ""
 }
 
@@ -132,14 +129,13 @@ layout :: proc(src: string, ds: Doc_Style, width: f32, reveal: [2]int = {-1, -1}
 		if ds.rich do p.kind, pre, p.embed = para_kind(line)
 		p.body = lo + pre
 		p.revealed = reveal[0] <= hi && reveal[1] >= lo && reveal[0] >= 0
-		if p.kind == .Embed && p.revealed do p.kind = .Text
 
 		st := ds.base
 		lh := ds.lh * st.size
 		pad_top, pad_bottom: f32
 		indent: f32
 		switch p.kind {
-		case .Text, .Embed:
+		case .Text:
 		case .Heading:
 			st = ds.heading
 			lh = ds.lh * ds.heading.size
@@ -158,17 +154,10 @@ layout :: proc(src: string, ds: Doc_Style, width: f32, reveal: [2]int = {-1, -1}
 		p.y = y
 		p.w = width
 
-		if p.kind == .Embed {
-			p.h = embed_height(p.embed, width)
-			p.first_line = len(d.lines)
-			p.line_count = 0
-		} else {
-			y += pad_top
-			place_para(&d, &p, st, lh, indent, y, width)
-			y += f32(p.line_count) * lh + pad_bottom
-			p.h = y - p.y
-		}
-		if p.kind == .Embed do y += p.h
+		y += pad_top
+		place_para(&d, &p, st, lh, indent, y, width)
+		y += f32(p.line_count) * lh + pad_bottom
+		p.h = y - p.y
 		append(&d.paras, p)
 		prev_kind = p.kind
 		if hi >= len(src) do break
@@ -355,14 +344,11 @@ place_para :: proc(d: ^Doc, p: ^Para, st: Style, lh: f32, indent, top, width: f3
 }
 
 // doc_draw draws d with its origin at x, y.
-doc_draw :: proc(d: ^Doc, x, y: f32, draw_embeds := true) {
+doc_draw :: proc(d: ^Doc, x, y: f32) {
 	clip := batch.clip
 	for p in d.paras {
 		if clip != {} && (y + p.y > clip.y + clip.height || y + p.y + p.h < clip.y) do continue
 		switch p.kind {
-		case .Embed:
-			if draw_embeds do draw_embed(p.embed, x, y + p.y, p.w)
-			continue
 		case .Bullet:
 			if p.line_count > 0 {
 				l := d.lines[p.first_line]
@@ -461,10 +447,6 @@ line_at :: proc(d: ^Doc, y: f32) -> int {
 
 // hit turns a point (from the doc's origin) into the byte the caret goes to.
 hit :: proc(d: ^Doc, p: Vec2) -> int {
-	// An embed is picked whole, from its start.
-	for pa in d.paras {
-		if pa.kind == .Embed && p.y >= pa.y && p.y < pa.y + pa.h do return p.x < pa.w / 2 ? pa.lo : pa.hi
-	}
 	li := line_at(d, p.y)
 	if li < 0 do return 0
 	return hit_line(d, li, p.x)

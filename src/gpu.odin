@@ -8,9 +8,10 @@ import "core:slice"
 import sdl "vendor:sdl3"
 
 // The GPU side, on SDL3's GPU API (Metal on macOS). A frame is one command
-// buffer: upload the atlas rows that changed, draw every queued 2D vertex into
-// an offscreen target, then copy that to the window. Drawing offscreen first
-// lets a hidden, scripted run save the very pixels a person would see.
+// buffer: upload the atlas rows that changed, then draw every queued 2D vertex
+// into the window. A hidden window, or a frame to save, draws into an
+// offscreen target instead, so a scripted run saves the very pixels a person
+// would see.
 
 Texture :: struct {
 	gpu:    ^sdl.GPUTexture,
@@ -124,15 +125,15 @@ shader :: proc(entry: cstring, stage: sdl.GPUShaderStage, samplers, uniforms: u3
 	return s
 }
 
-// texture_make makes an RGBA texture; its pixels reach the GPU with the next
-// frame, before anything draws with it.
-texture_make :: proc(w, h: i32, pixels: []u8) -> Texture {
+// texture_make makes a texture; its pixels reach the GPU with the next frame,
+// before anything draws with it.
+texture_make :: proc(w, h: i32, pixels: []u8, format := sdl.GPUTextureFormat.R8G8B8A8_UNORM) -> Texture {
 	t := Texture {
 		gpu = sdl.CreateGPUTexture(
 			gpu.dev,
 			{
 				type = .D2,
-				format = .R8G8B8A8_UNORM,
+				format = format,
 				usage = {.SAMPLER},
 				width = u32(w),
 				height = u32(h),
@@ -193,7 +194,8 @@ gpu_frame :: proc(clear_color: Color) {
 		sw = u32(plat.w * plat.density + 0.5)
 		sh = u32(plat.h * plat.density + 0.5)
 	}
-	target_for(sw, sh)
+	offscreen := swap == nil || gpu.shot != ""
+	if offscreen do target_for(sw, sh)
 
 	// Uploads: textures, then the vertices, through one transfer buffer.
 	vbytes := u32(len(batch.verts) * size_of(Vertex))
@@ -239,7 +241,7 @@ gpu_frame :: proc(clear_color: Color) {
 	}
 
 	ct := sdl.GPUColorTargetInfo {
-		texture     = gpu.target,
+		texture     = offscreen ? gpu.target : swap,
 		load_op     = .CLEAR,
 		store_op    = .STORE,
 		clear_color = {f32(clear_color.r) / 255, f32(clear_color.g) / 255, f32(clear_color.b) / 255, 1},
@@ -274,7 +276,7 @@ gpu_frame :: proc(clear_color: Color) {
 	}
 	sdl.EndGPURenderPass(rp)
 
-	if swap != nil {
+	if offscreen && swap != nil {
 		sdl.BlitGPUTexture(
 			cb,
 			{
@@ -318,10 +320,15 @@ gpu_frame :: proc(clear_color: Color) {
 	if err := png.save(shot, &img); err != nil do fmt.eprintln("systemv2: can't save", shot, err)
 	sdl.UnmapGPUTransferBuffer(gpu.dev, tb)
 	sdl.ReleaseGPUTransferBuffer(gpu.dev, tb)
+	if swap != nil {
+		sdl.ReleaseGPUTexture(gpu.dev, gpu.target)
+		gpu.target = nil
+	}
 }
 
 // One shader draws everything. mode.x picks how a fragment is coloured:
-// 0 a texture tinted by the colour (images, icons), 1 a rounded rectangle or
+// 0 a texture's coverage tinted by the colour (icons, solids; textures hold
+// coverage alone, so a full-colour image would need a kind of its own), 1 a rounded rectangle or
 // its outline from its signed distance, 2 a glyph, whose coverage is lifted
 // for light text the way Skia's gamma preblend does, 3 a box shadow, the
 // rounded rectangle's distance through a Gaussian of sigma mode.y.
@@ -390,6 +397,6 @@ fragment float4 fs2d(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], 
 		float a = 0.5 - 0.5 * erf_approx(d / (sigma * 1.41421356));
 		return float4(in.color.rgb, in.color.a * a);
 	}
-	return in.color * tex.sample(s, in.uv);
+	return float4(in.color.rgb, in.color.a * tex.sample(s, in.uv).a);
 }
 `

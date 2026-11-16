@@ -20,34 +20,14 @@ today_screen :: proc(r: Rect) {
 	y := day_head(x, r.y + 34 - off, w)
 	y = today_blocks(x, y, w)
 	y = earlier_days(x, y, w)
-	suggest_draw()
 	scroll_end(sid, y + off - r.y + 120)
 }
 
 @(private = "file")
 day_head :: proc(x, y, w: f32) -> f32 {
-	est := style(.Regular, 12.5, MUTED)
-	at := text(x, y, "Today", style(.Semibold, 12.5, ACCENT), 1.45) + 8
-	at = text(at, y, "·", est, 1.45) + 8
-	text(at, y, weekday(db.today), est, 1.45)
-	text(x, y + 12.5 * 1.45 + 8, day_long(db.today), style(.Bold, 32, TEXT, -0.64), 1.2)
-	h: f32 = 12.5 * 1.45 + 8 + 32 * 1.2
-
-	done, total := 0, 0
-	for t in today_tasks() {
-		total += 1
-		if note(t).done do done += 1
-	}
-	if total > 0 {
-		cy := y + h - 4 - 13 * 1.45 / 2
-		tx := x + w - 120
-		rrect({tx, cy - 2, 120, 4}, 2, LINE)
-		if done > 0 do rrect({tx, cy - 2, math.round(120 * f32(done) / f32(total)), 4}, 2, GREEN)
-		label := fmt.tprintf("%d of %d done", done, total)
-		st := style(.Regular, 13, MUTED)
-		mid_text(tx - 10 - measure(label, st), cy, label, st, 1.45)
-	}
-	return y + h + 26
+	text(x, y, "Today", style(.Semibold, 12.5, ACCENT), 1.45)
+	text(x, y + 12.5 * 1.45 + 6, day_long(db.today), style(.Bold, 30, TEXT, -0.6), 1.2)
+	return y + 12.5 * 1.45 + 6 + 30 * 1.2 + 22
 }
 
 @(private = "file")
@@ -57,43 +37,432 @@ Block :: struct {
 	order: f32,
 }
 
+// Today is edited like one document. Every row is a field: a task, its
+// subtasks and the lines under it, a line of the day, and the empty row at
+// the end. The arrows move between rows; Enter splits a row into a new one
+// of its kind, or on an empty row takes it out a level; Tab and Shift-Tab
+// move a row in and out; Backspace at a row's start goes up; Cmd-Enter
+// ticks a task; Alt-Shift-Up and Down move a row.
+
+@(private = "file")
+Row_Kind :: enum u8 {
+	Task, // on Today, at the top level
+	Sub, // a subtask of one
+	Note, // a line under a task
+	Day, // a line of the day
+	End, // the empty row at the end
+}
+
+@(private = "file")
+Outline :: struct {
+	on:     bool, // Today's rows are being drawn
+	rows:   [dynamic]Id, // this frame's rows, top to bottom
+	blocks: []Block,
+	from:   Id, // a row asking to go to the one above or below
+	dir:    int, // -1 up, 1 down, 0 up to its end
+	x:      f32,
+}
+
+@(private = "file")
+ol: Outline
+
 @(private = "file")
 today_blocks :: proc(x, y0, w: f32) -> f32 {
 	blocks := make([dynamic]Block, context.temp_allocator)
 	for t in today_tasks() do append(&blocks, Block{task = t, order = note(t).today_at})
 	for l, i in db.logs do if !l.deleted && l.note == 0 && l.day == db.today do append(&blocks, Block{log = i, order = l.order})
 	slice.stable_sort_by(blocks[:], proc(a, b: Block) -> bool {return a.order < b.order})
+	ol.on = true
+	ol.rows = make([dynamic]Id, context.temp_allocator)
+	ol.blocks = blocks[:]
 	y := y0
 	for b in blocks {
 		if b.task != 0 do y += today_task(b.task, x, y, w, db.today)
 		else do y += log_line(b.log, x, y, w)
 	}
-	return y + composer(x, y, w)
+	y += composer(x, y, w)
+	ol.on = false
+	outline_nav()
+	return y
 }
 
-// today_task draws a task as it stood on day: its chip, how many days it's
-// been carried, and under it the subtasks and lines of that day.
+@(private = "file")
+outline_row :: proc(fid: Id) {
+	if ol.on do append(&ol.rows, fid)
+}
+
+// outline_go asks to move to the row above or below, once all are drawn.
+@(private = "file")
+outline_go :: proc(fid: Id, f: Field) {
+	if !f.focused || .Shift in plat.mods do return
+	if f.up do ol.from, ol.dir, ol.x = fid, -1, ed.caret_box.x
+	if f.down do ol.from, ol.dir, ol.x = fid, 1, ed.caret_box.x
+	if f.backspace_start do ol.from, ol.dir = fid, 0
+}
+
+@(private = "file")
+outline_nav :: proc() {
+	if ol.from == 0 do return
+	defer ol.from = 0
+	for r, i in ol.rows {
+		if r != ol.from do continue
+		j := i + (ol.dir > 0 ? 1 : -1)
+		if j < 0 || j >= len(ol.rows) do return
+		if ol.dir == 0 do focus_at(ol.rows[j], -1)
+		else do focus_x(ol.rows[j], ol.x, ol.dir < 0)
+		return
+	}
+}
+
+// block_order is an order just after a block of Today, or just before it:
+// the task's, or with no task the line li's.
+@(private = "file")
+block_order :: proc(task: Note_Id, li: int, after: bool) -> f32 {
+	for b, i in ol.blocks {
+		if task != 0 ? b.task != task : (b.task != 0 || b.log != li) do continue
+		if after do return i + 1 < len(ol.blocks) ? (b.order + ol.blocks[i + 1].order) / 2 : b.order + 1
+		return i > 0 ? (ol.blocks[i - 1].order + b.order) / 2 : b.order - 1
+	}
+	return today_end()
+}
+
+// task_above is the task of the closest block above, for Tab to go into.
+@(private = "file")
+task_above :: proc(task: Note_Id, li: int) -> Note_Id {
+	above := Note_Id(0)
+	for b in ol.blocks {
+		if task != 0 ? b.task == task : (b.task == 0 && b.log == li) do return above
+		if b.task != 0 do above = b.task
+	}
+	return 0
+}
+
+@(private = "file")
+move_block :: proc(task: Note_Id, li: int, dir: int) {
+	for b, i in ol.blocks {
+		if task != 0 ? b.task != task : (b.task != 0 || b.log != li) do continue
+		j := i + dir
+		if j < 0 || j >= len(ol.blocks) do return
+		o := ol.blocks[j]
+		bo, oo := o.order, b.order
+		if bo == oo do bo += f32(dir) * 0.001
+		set_block_order(b, bo)
+		set_block_order(o, oo)
+		return
+	}
+}
+
+@(private = "file")
+set_block_order :: proc(b: Block, order: f32) {
+	if b.task != 0 {
+		note(b.task).today_at = order
+		touch(note(b.task))
+	} else {
+		db.logs[b.log].order = order
+		touch()
+	}
+}
+
+@(private = "file")
+task_fid :: proc(nid: Note_Id) -> Id {
+	return id2("ttitle", int(nid), int(db.today))
+}
+
+// new_today_task makes a task on Today, in no list. One made empty goes
+// again if left so.
+@(private = "file")
+new_today_task :: proc(title: string, order: f32) -> Note_Id {
+	nid := new_note(.Task, 0, title)
+	n := note(nid)
+	n.day, n.since, n.today_at = db.today, db.today, order
+	if title == "" do app.fresh, app.fresh_ctx = nid, int(db.today)
+	return nid
+}
+
+@(private = "file")
+new_day_line :: proc(text: string, order: f32) -> int {
+	li := add_log(0, text)
+	db.logs[li].order = order
+	return li
+}
+
+// note_lines are the lines written under a task on a day, in their order.
+note_lines :: proc(nid: Note_Id, day: Day) -> []int {
+	out := make([dynamic]int, context.temp_allocator)
+	for l, i in db.logs do if !l.deleted && l.note == nid && l.day == day do append(&out, i)
+	slice.stable_sort_by(out[:], proc(a, b: int) -> bool {return db.logs[a].order < db.logs[b].order})
+	return out[:]
+}
+
+// new_note_line puts a line under task nid on Today, next to line li.
+@(private = "file")
+new_note_line :: proc(nid: Note_Id, li: int, text: string, after: bool) -> int {
+	lines := note_lines(nid, db.today)
+	at: f32 = after ? f32(len(lines)) : -1
+	for l, k in lines {
+		db.logs[l].order = f32(k)
+		if l == li do at = after ? f32(k) + 0.5 : f32(k) - 0.5
+	}
+	nl := add_log(nid, text)
+	db.logs[nl].order = at
+	return nl
+}
+
+@(private = "file")
+can_unmake :: proc(nid: Note_Id) -> bool {
+	n := note(nid)
+	return n.parent == 0 && len(children(nid, .Task)) == 0 && len(note_lines(nid, db.today)) == 0 && n.body == ""
+}
+
+@(private = "file")
+task_keys :: proc(nid: Note_Id, tid: Id, f: Field) {
+	n := note(nid)
+	if !f.focused do return
+	outline_go(tid, f)
+	if f.submitted && .Cmd in plat.mods {
+		set_done(nid, !n.done)
+		return
+	}
+	if f.submitted {
+		c := ed.caret
+		switch {
+		case f.text == "":
+			// An empty task loses its box and becomes a line.
+			if !can_unmake(nid) do return
+			li := new_day_line("", n.today_at)
+			drop_note(nid)
+			focus_at(id("day-line", li), 0)
+		case c == 0:
+			t := new_today_task("", block_order(nid, 0, false))
+			focus_at(task_fid(t), 0)
+		case:
+			tail := f.text[c:]
+			set_text(&n.title, f.text[:c])
+			t := new_today_task(tail, block_order(nid, 0, true))
+			focus_at(task_fid(t), 0)
+		}
+		return
+	}
+	if f.backspace_empty && can_unmake(nid) {
+		ol.from, ol.dir = tid, 0
+		drop_note(nid)
+		return
+	}
+	if key(.Tab) {
+		// Into the task above, as its last subtask.
+		above := task_above(nid, 0)
+		if above == 0 || len(children(nid, .Task)) > 0 do return
+		c := ed.caret
+		n.parent = above
+		n.order = order_before(children(above, .Task), 1 << 30)
+		n.day, n.since = 0, 0
+		touch(n)
+		focus_at(id2("sub", int(nid), int(db.today)), c)
+		return
+	}
+	if key(.Up, {.Alt, .Shift}) do move_block(nid, 0, -1)
+	if key(.Down, {.Alt, .Shift}) do move_block(nid, 0, 1)
+}
+
+// outdent_sub takes a subtask out to Today's top level, after its task.
+@(private = "file")
+outdent_sub :: proc(sid: Note_Id) {
+	s := note(sid)
+	c := ed.caret
+	at := block_order(top_task(s.parent), 0, true)
+	s.parent = 0
+	s.day, s.since, s.today_at = db.today, db.today, at
+	touch(s)
+	if s.title == "" do app.fresh, app.fresh_ctx = sid, int(db.today)
+	focus_at(task_fid(sid), c)
+}
+
+@(private = "file")
+sub_keys :: proc(sid: Note_Id, fid: Id, f: Field, ctx: int) {
+	s := note(sid)
+	if !f.focused do return
+	outline_go(fid, f)
+	if f.submitted && .Cmd in plat.mods {
+		set_done(sid, !s.done)
+		return
+	}
+	if f.submitted {
+		c := ed.caret
+		switch {
+		case f.text == "":
+			outdent_sub(sid)
+		case c == 0:
+			sibs := children(s.parent, .Task)
+			for x, i in sibs do if x == sid {
+				t := new_note(.Task, s.parent, "")
+				note(t).order = i > 0 ? (note(sibs[i - 1]).order + s.order) / 2 : s.order - 1
+				touch()
+				new_subtask(t, ctx)
+			}
+		case:
+			tail := f.text[c:]
+			set_text(&s.title, f.text[:c])
+			t := insert_after(sid, .Task)
+			set_text(&note(t).title, tail)
+			new_subtask(t, ctx)
+			focus_at(id2("sub", int(t), ctx), 0)
+		}
+		return
+	}
+	if f.backspace_empty {
+		ol.from, ol.dir = fid, 0
+		drop_note(sid)
+		return
+	}
+	if key(.Tab, {.Shift}) {
+		outdent_sub(sid)
+		return
+	}
+	for dir in ([]int{-1, 1}) {
+		if !key(dir < 0 ? .Up : .Down, {.Alt, .Shift}) do continue
+		sibs := children(s.parent, .Task)
+		for x, i in sibs do if x == sid && i + dir >= 0 && i + dir < len(sibs) {
+			o := note(sibs[i + dir])
+			s.order, o.order = o.order, s.order
+			touch(s)
+		}
+	}
+}
+
+@(private = "file")
+note_keys :: proc(li: int, fid: Id, f: Field) {
+	if !f.focused do return
+	outline_go(fid, f)
+	nid := db.logs[li].note
+	if f.submitted {
+		c := ed.caret
+		switch {
+		case f.text == "":
+			// Out a level: a line of the day, after its task.
+			db.logs[li].note = 0
+			db.logs[li].order = block_order(top_task(nid), 0, true)
+			touch()
+			focus_at(id("day-line", li), 0)
+		case c == 0:
+			focus_at(id("note-line", new_note_line(nid, li, "", false)), 0)
+		case:
+			tail := f.text[c:]
+			set_text(&db.logs[li].text, f.text[:c])
+			focus_at(id("note-line", new_note_line(nid, li, tail, true)), 0)
+		}
+		return
+	}
+	if f.backspace_empty {
+		ol.from, ol.dir = fid, 0
+		db.logs[li].deleted = true
+		touch()
+		return
+	}
+	if key(.Tab, {.Shift}) {
+		c := ed.caret
+		db.logs[li].note = 0
+		db.logs[li].order = block_order(top_task(nid), 0, true)
+		touch()
+		focus_at(id("day-line", li), c)
+	}
+}
+
+@(private = "file")
+day_keys :: proc(li: int, fid: Id, f: Field) {
+	if !f.focused do return
+	outline_go(fid, f)
+	// "[ ] " at the start makes the line a task.
+	if f.changed {
+		for pre in ([]string{"[ ] ", "[] "}) {
+			if !strings.has_prefix(f.text, pre) do continue
+			t := new_today_task(f.text[len(pre):], db.logs[li].order)
+			db.logs[li].deleted = true
+			touch()
+			focus_at(task_fid(t), -1)
+			return
+		}
+	}
+	if f.submitted {
+		c := ed.caret
+		switch {
+		case f.text == "":
+			blur()
+		case c == 0:
+			focus_at(id("day-line", new_day_line("", block_order(0, li, false))), 0)
+		case:
+			tail := f.text[c:]
+			set_text(&db.logs[li].text, f.text[:c])
+			focus_at(id("day-line", new_day_line(tail, block_order(0, li, true))), 0)
+		}
+		return
+	}
+	if f.backspace_empty {
+		ol.from, ol.dir = fid, 0
+		db.logs[li].deleted = true
+		touch()
+		return
+	}
+	if key(.Tab) {
+		// Under the task above, as its last line.
+		above := task_above(0, li)
+		if above == 0 do return
+		c := ed.caret
+		db.logs[li].note = above
+		db.logs[li].order = f32(len(note_lines(above, db.today)))
+		touch()
+		focus_at(id("note-line", li), c)
+		return
+	}
+	if key(.Up, {.Alt, .Shift}) do move_block(0, li, -1)
+	if key(.Down, {.Alt, .Shift}) do move_block(0, li, 1)
+}
+
+// today_task draws a task as it stood on day, with the subtasks and lines
+// of that day under it. Today's are edited in place.
 today_task :: proc(nid: Note_Id, x, y, w: f32, day: Day) -> f32 {
 	n := note(nid)
 	done := n.done && n.done_on <= day
 	cy := y + 4 + 14.5
-	st := style(.Medium, 14, done ? MUTED : TEXT)
+	st := style(.Medium, 14.5, done ? MUTED : TEXT)
 	st.strike = done
-	badge := 0
-	if !done && n.since != 0 && n.since < day do badge = int(day - n.since) + 1
-	title := fit(n.title == "" ? "Untitled" : n.title, st, w - 45 - (badge > 0 ? 70 : 0))
-	chip := Rect{x, y + 4, 33 + measure(title, st) + 12, 29}
-	cid := id2("tchip", int(nid), int(day))
-	if clicked(cid, chip) do open_peek(nid)
-	hv := ui.hot == cid || app.peek == nid
-	if !done do rrect(chip, 9, hv ? RAISED : SURFACE)
-	else if hv do rrect(chip, 9, SURFACE)
-	if checkbox(id2("tcheck", int(nid), int(day)), x + 8, cy, done) do set_done(nid, !done)
-	text(x + 33, cy - 10.5, title, st, 1.5)
-	if badge > 0 do carried(chip.x + chip.width + 8, cy - 10, badge)
+	editing := day == db.today
+	tid := task_fid(nid)
+	if editing && nid == app.fresh && n.title == "" && !focused(tid) {
+		app.fresh = 0
+		drop_note(nid)
+		return 0
+	}
+	row := Rect{x - 6, y + 2, w + 12, 33}
+	rid := id2("trow", int(nid), int(day))
+	hover(rid, row)
+	right_click(rid, row, nid)
+	if ui.hot == rid || focused(tid) do rrect(row, 7, HOVER)
+	if checkbox(id2("tcheck", int(nid), int(day)), x + 2, cy, done) do set_done(nid, !done)
+	list_name := ""
+	if _, l := board_of(nid); l != 0 do list_name = note(l).title
+	wst := style(.Regular, 12, FAINT)
+	ww := list_name == "" ? 0 : measure(list_name, wst) + 12
+	ow: f32 = 26
+	if editing {
+		f := field(tid, x + 28, cy - 14.5 * 1.5 / 2, w - 28 - ww - ow, n.title, plain(st, 1.5, false), {placeholder = "Task", place_color = FAINT})
+		if f.link != "" do follow_link(f.link)
+		if f.changed do set_text(&n.title, f.text)
+		outline_row(tid)
+		task_keys(nid, tid, f)
+	} else {
+		title := fit(n.title == "" ? "Untitled" : n.title, st, w - 28 - ww - ow)
+		text(x + 28, cy - 14.5 * 1.5 / 2, title, st, 1.5)
+		if clicked(rid ~ 3, row) do open_note(nid)
+	}
+	right := x + w
+	if ui.hot == rid || ui.hot == (rid ~ 5) || focused(tid) {
+		if icon_button(rid ~ 5, {right - 24, cy - 12, 24, 24}, .Expand, 13, FAINT, 2) do open_note(nid)
+	}
+	right -= ow
+	if list_name != "" do mid_text(right - ww + 12, cy, list_name, wst, 1.45)
 
-	bh := task_body(nid, x + 31, y + 39, w - 31, day)
-	if bh > 0 do return 39 + bh + 8
+	bh := task_body(nid, x + 28, y + 39, w - 28, day)
+	if bh > 0 do return 39 + bh + 6
 	return 39
 }
 
@@ -103,28 +472,11 @@ task_body :: proc(nid: Note_Id, x, y0, w: f32, day: Day) -> f32 {
 	subs := children(nid, .Task)
 	ctx := int(day)
 	if day == db.today {
-		// Subtasks done on earlier days fold into one line.
-		earlier := make([dynamic]Note_Id, context.temp_allocator)
-		for s in subs do if note(s).done && note(s).done_on < day do append(&earlier, s)
-		if len(earlier) > 0 {
-			open := app.earlier_open[nid]
-			same := true
-			for s in earlier do if note(s).done_on != note(earlier[0]).done_on do same = false
-			label := same ? fmt.tprintf("%d done on %s", len(earlier), weekday(note(earlier[0]).done_on)[:3]) : fmt.tprintf("%d done earlier", len(earlier))
-			lst := style(.Regular, 12, MUTED)
-			eid := id("earlier-subs", int(nid))
-			if clicked(eid, {x, y, 20 + measure(label, lst) + 4, 24}) do app.earlier_open[nid] = !open
-			if ui.hot == eid do lst.color = TEXT
-			draw_icon(open ? .Chevron_Down : .Chevron_Right, x + 4, y + 6, 12, 12, lst.color, 2)
-			mid_text(x + 20, y + 12, label, lst, 1.45)
-			y += 24
-			if open do for s in earlier do y += subtask_row(s, x, y, w, ctx)
-		}
 		for s in subs do if !note(s).done || note(s).done_on == day do y += subtask_row(s, x, y, w, ctx)
 	} else {
 		for s in subs do if note(s).done && note(s).done_on == day do y += subtask_row(s, x, y, w, ctx)
 	}
-	for l, i in db.logs do if !l.deleted && l.note == nid && l.day == day do y += note_line(i, x, y, w)
+	for li in note_lines(nid, day) do y += note_line(li, x, y, w)
 	return y - y0
 }
 
@@ -134,44 +486,37 @@ new_subtask :: proc(sid: Note_Id, ctx: int) {
 	focus_later(id2("sub", int(sid), ctx))
 }
 
-Date_Shown :: enum u8 {
-	None,
-	Weekday, // "Fri", in the peek
-	Day, // "Fri, Nov 6", on the page
-}
-
 // subtask_row is a subtask with its box and an editable title; Enter makes
 // the next one, Backspace in an empty one removes it, and one left empty
-// goes once the caret leaves it. A done one can show the day it was done.
-subtask_row :: proc(sid: Note_Id, x, y, w: f32, ctx: int, date := Date_Shown.None) -> f32 {
+// goes once the caret leaves it.
+subtask_row :: proc(sid: Note_Id, x, y, w: f32, ctx: int) -> f32 {
 	s := note(sid)
 	fid := id2("sub", int(sid), ctx)
 	if sid == app.fresh && s.title == "" && !focused(id2("sub", int(sid), app.fresh_ctx)) {
 		app.fresh = 0
-		delete_note(sid)
+		drop_note(sid)
 		return 0
 	}
-	label := ""
-	if s.done && s.done_on != 0 && date != .None {
-		label = date == .Weekday ? weekday(s.done_on)[:3] : day_label(s.done_on)
-	}
-	dst := style(.Regular, 11.5, MUTED)
-	dw := label == "" ? 0 : measure(label, dst) + 10
 	ds := plain(style(.Regular, 14, s.done ? MUTED : TEXT), 1.5)
 	ds.base.strike = s.done
-	f := field(fid, x + 30, y + 5, w - 34 - dw, s.title, ds, {placeholder = "Subtask"})
+	f := field(fid, x + 30, y + 5, w - 34, s.title, ds, {placeholder = "Subtask"})
 	h := f.height + 10
-	if label != "" do mid_text(x + w - 4 - measure(label, dst), y + h / 2, label, dst, 1.45)
+	right_click(fid, {x, y, w, h}, sid)
 	done := s.done
 	if checkbox(id2("subcheck", int(sid), ctx), x + 4, y + h / 2, done) do set_done(sid, !done)
 	if f.changed do set_text(&s.title, f.text)
+	if ol.on && ctx == int(db.today) {
+		outline_row(fid)
+		sub_keys(sid, fid, f, ctx)
+		return h
+	}
 	if f.submitted {
 		new_subtask(insert_after(sid, .Task), ctx)
 	}
 	if f.backspace_empty {
 		sibs := children(s.parent, .Task)
 		for c, i in sibs do if c == sid && i > 0 do focus_later(id2("sub", int(sibs[i - 1]), ctx))
-		delete_note(sid)
+		drop_note(sid)
 	}
 	return h
 }
@@ -185,157 +530,76 @@ note_style :: proc() -> Doc_Style {
 @(private = "file")
 note_line :: proc(li: int, x, y, w: f32) -> f32 {
 	l := &db.logs[li]
-	if kind, _, name := para_kind(l.text); kind == .Embed {
-		draw_embed(name, x, y, w)
-		return embed_height(name, w)
+	fid := id("note-line", li)
+	f := field(fid, x + 6, y + 3, w - 12, l.text, note_style(), {placeholder = "Line", place_color = FAINT})
+	log_edited(li, f, ol.on)
+	if ol.on {
+		outline_row(fid)
+		note_keys(li, fid, f)
 	}
-	f := field(id("note-line", li), x + 6, y + 3, w - 12, l.text, note_style())
-	log_edited(li, f)
 	return f.height + 6
 }
 
-// log_line is a line written on the day itself, after the time it was.
+// log_line is a line written on the day itself.
 @(private = "file")
 log_line :: proc(li: int, x, y, w: f32) -> f32 {
 	l := &db.logs[li]
-	tw := text(x + 6, y + 9, clock(l.minute), style(.Mono, 14, MUTED), 1.65) - (x + 6)
 	ds := note_style()
-	ds.base.color = with_alpha(TEXT, 0.851)
-	ds.lh = 1.65
-	f := field(id("day-line", li), x + 6 + tw + 8, y + 9, w - 12 - tw - 8, l.text, ds)
-	log_edited(li, f)
-	return f.height + 18
+	ds.base.color = with_alpha(TEXT, 0.88)
+	ds.base.size = 14.5
+	ds.lh = 1.6
+	fid := id("day-line", li)
+	f := field(fid, x + 2, y + 6, w - 4, l.text, ds, {placeholder = "Write something", place_color = FAINT})
+	right_click(fid, {x, y, w, f.height + 12}, 0, li)
+	log_edited(li, f, ol.on)
+	if ol.on {
+		outline_row(fid)
+		day_keys(li, fid, f)
+	}
+	return f.height + 12
 }
 
-log_edited :: proc(li: int, f: Field) {
+log_edited :: proc(li: int, f: Field, outline := false) {
 	l := &db.logs[li]
 	if f.link != "" do follow_link(f.link)
 	if f.changed do set_text(&l.text, f.text)
-	if f.submitted do blur()
+	if f.submitted && !outline do blur()
 	if !f.focused && strings.trim_space(l.text) == "" {
 		l.deleted = true
 		touch()
 	}
 }
 
-// The composer adds to the day: a line, "[ ] title" a new task, "[[" an
-// existing task or note, picked from what matches.
-
-@(private = "file")
-Suggest :: struct {
-	on:    bool,
-	x, y:  f32,
-	items: [dynamic]Note_Id,
-	at:    int,
-}
-
-@(private = "file")
-sugg: Suggest
+// The composer adds to the day: a line, or "[ ] title" for a new task.
+// [[ completes a link to a note anywhere in the line, as in a page.
 
 @(private = "file")
 composer :: proc(x, y, w: f32) -> f32 {
 	fid := id("composer")
-	ds := Doc_Style{base = style(.Regular, 14, TEXT), lh = 1.6, wrap = true}
-	f := field(fid, x + 8, y + 17, w - 16, app.composer, ds, {placeholder = "Write anything. [ ] makes a task, [[ brings in a task or note", place_color = FAINT})
+	ds := note_style()
+	ds.base = style(.Regular, 14.5, TEXT)
+	f := field(fid, x + 2, y + 10, w - 4, app.composer, ds, {placeholder = "Write a line. [ ] makes a task, [[ links a note", place_color = FAINT})
+	if f.link != "" do follow_link(f.link)
 	if f.changed do set_ui(&app.composer, f.text)
-
-	sugg.on = false
-	if f.focused && strings.has_prefix(app.composer, "[[") {
-		q := strings.trim_space(strings.trim_suffix(app.composer[2:], "]]"))
-		clear(&sugg.items)
-		matches(q, &sugg.items, 6)
-		if len(sugg.items) > 0 {
-			sugg.on = true
-			sugg.x, sugg.y = x, y + 17 + f.height + 6
-			if f.changed do sugg.at = 0
-			if key(.Down) do sugg.at = (sugg.at + 1) % len(sugg.items)
-			if key(.Up) do sugg.at = (sugg.at + len(sugg.items) - 1) % len(sugg.items)
-			sugg.at = clamp(sugg.at, 0, len(sugg.items) - 1)
-		}
-	}
-	if f.submitted do composer_submit(sugg.on ? sugg.items[sugg.at] : 0)
-	return 17 + f.height + 7
+	outline_row(fid)
+	if ed.link.field != fid do outline_go(fid, f)
+	if f.backspace_empty do ol.from, ol.dir = fid, 0
+	if f.submitted do composer_submit()
+	return 10 + f.height + 7
 }
 
 @(private = "file")
-composer_submit :: proc(pick: Note_Id) {
+composer_submit :: proc() {
 	s := strings.trim_space(app.composer)
 	switch {
-	case pick != 0:
-		bring_in(pick)
 	case strings.has_prefix(s, "[ ]") || strings.has_prefix(s, "[]"):
 		title := strings.trim_space(s[strings.index_byte(s, ']') + 1:])
 		if title != "" do put_on_today(new_note(.Task, 0, title))
-	case strings.has_prefix(s, "[[") && strings.has_suffix(s, "]]") && find_by_title(s[2:len(s) - 2]) != 0:
-		bring_in(find_by_title(s[2:len(s) - 2]))
 	case s != "":
 		add_log(0, s)
 	}
 	set_ui(&app.composer, "")
 	edit_set(id("composer"), "")
-	sugg.on = false
-}
-
-// bring_in puts a task on Today, or links a note from a line on it.
-@(private = "file")
-bring_in :: proc(nid: Note_Id) {
-	n := note(nid)
-	if n.kind == .Task do put_on_today(nid)
-	else do add_log(0, fmt.tprintf("[[%s]]", n.title))
-}
-
-// matches finds the tasks and notes whose titles hold q, open tasks first.
-matches :: proc(q: string, out: ^[dynamic]Note_Id, limit: int) {
-	ql := strings.to_lower(q, context.temp_allocator)
-	pass :: proc(ql: string, out: ^[dynamic]Note_Id, limit: int, want: Kind, open: bool) {
-		for &n, i in db.notes {
-			if len(out) >= limit do return
-			if i == 0 || n.deleted || n.kind != want || n.title == "" do continue
-			if want == .Task && (n.done != !open || (on_today(&n) && !n.done)) do continue
-			if !strings.contains(strings.to_lower(n.title, context.temp_allocator), ql) do continue
-			append(out, Note_Id(i))
-		}
-	}
-	pass(ql, out, limit, .Task, true)
-	pass(ql, out, limit, .Page, true)
-	pass(ql, out, limit, .Task, false)
-}
-
-@(private = "file")
-suggest_draw :: proc() {
-	if !sugg.on do return
-	w: f32 = 380
-	r := Rect{sugg.x, sugg.y, w, 12 + f32(len(sugg.items)) * 32}
-	if contains(r, plat.mouse) && plat.pressed do ed.claimed = true
-	shadow(r, 10, {0, 12}, 32, 0, {0, 0, 0, 110})
-	rrect(r, 10, CARD)
-	stroke(r, 10, 1, LINE)
-	for nid, i in sugg.items {
-		n := note(nid)
-		row := Rect{r.x + 6, r.y + 6 + f32(i) * 32, w - 12, 32}
-		rid := id("suggest", int(nid))
-		if clicked(rid, row) {
-			sugg.at = i
-			composer_submit(nid)
-			focus(id("composer"))
-			return
-		}
-		if ui.hot == rid do sugg.at = i
-		if i == sugg.at do rrect(row, 6, MENU_HOVER)
-		cy := row.y + 16
-		if n.kind == .Task do checkbox(0, row.x + 10, cy, n.done, .Search)
-		else do draw_icon(.Note, row.x + 9, cy - 7.5, 15, 15, MUTED)
-		loc := ""
-		if n.kind == .Task {
-			if _, l := board_of(nid); l != 0 do loc = note(l).title
-		} else if n.parent != 0 {
-			loc = note(n.parent).title
-		}
-		wst := style(.Regular, 12, FAINT)
-		ww := loc == "" ? 0 : measure(loc, wst)
-		mid_text(row.x + 32, cy, fit(n.title, style(.Regular, 13.5, TEXT), row.width - 32 - ww - 22), style(.Regular, 13.5, TEXT))
-		if loc != "" do mid_text(row.x + row.width - 10 - ww, cy, loc, wst)
-	}
 }
 
 // Earlier days.
@@ -352,7 +616,7 @@ earlier_days :: proc(x, y0, w: f32) -> f32 {
 
 	limit := 5 + app.older * 7
 	y := y0 + 76
-	text(x + 6, y, "EARLIER", style(.Semibold, 11, FAINT, 0.88), 1.45)
+	text(x, y, "HISTORY", style(.Semibold, 11, FAINT, 0.88), 1.45)
 	y += 11 * 1.45 + 8 + 2
 	for d, i in days {
 		if i >= limit do break
@@ -381,9 +645,16 @@ day_group :: proc(d: Day, x, y, w: f32) -> f32 {
 	mid_text(at, cy, day_summary(d), style(.Regular, 12.5, FAINT))
 	if !open do return 36
 
+	// In the order the day was written, as it was on Today.
+	blocks := make([dynamic]Block, context.temp_allocator)
+	for t in day_tasks(d) do append(&blocks, Block{task = t, order = note(t).today_at})
+	for l, i in db.logs do if !l.deleted && l.note == 0 && l.day == d do append(&blocks, Block{log = i, order = l.order})
+	slice.stable_sort_by(blocks[:], proc(a, b: Block) -> bool {return a.order < b.order})
 	by := y + 36
-	for t in day_tasks(d) do by += today_task(t, x + 18, by, w - 18, d)
-	for l, i in db.logs do if !l.deleted && l.note == 0 && l.day == d do by += log_line(i, x + 18, by, w - 18)
+	for b in blocks {
+		if b.task != 0 do by += today_task(b.task, x + 18, by, w - 18, d)
+		else do by += log_line(b.log, x + 18, by, w - 18)
+	}
 	return by - y + 8
 }
 
@@ -432,6 +703,6 @@ day_summary :: proc(d: Day) -> string {
 	parts := make([dynamic]string, context.temp_allocator)
 	if done > 0 do append(&parts, fmt.tprintf("%d done", done))
 	if subs > 0 do append(&parts, fmt.tprintf("%d subtask%s done", subs, subs == 1 ? "" : "s"))
-	if len(parts) == 0 do append(&parts, fmt.tprintf("%d line%s", lines, lines == 1 ? "" : "s"))
+	if lines > 0 do append(&parts, fmt.tprintf("%d line%s", lines, lines == 1 ? "" : "s"))
 	return strings.join(parts[:], " · ", context.temp_allocator)
 }

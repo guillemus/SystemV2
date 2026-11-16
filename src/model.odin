@@ -31,43 +31,6 @@ Tint :: enum u8 {
 	Gray,
 }
 
-Tag_Set :: bit_set[0 ..< 64;u64]
-
-// A note's tags, in the order they were put on it, the order they show in.
-Tags :: struct {
-	ids: [12]u8,
-	n:   u8,
-}
-
-tag_ids :: proc(t: ^Tags) -> []u8 {
-	return t.ids[:t.n]
-}
-
-has_tag :: proc(t: Tags, i: int) -> bool {
-	for k in 0 ..< int(t.n) do if int(t.ids[k]) == i do return true
-	return false
-}
-
-tag_set :: proc(t: Tags) -> Tag_Set {
-	s: Tag_Set
-	for k in 0 ..< int(t.n) do s += {int(t.ids[k])}
-	return s
-}
-
-tags_toggle :: proc(t: ^Tags, i: int) {
-	for k in 0 ..< int(t.n) {
-		if int(t.ids[k]) == i {
-			copy(t.ids[k:], t.ids[k + 1:t.n])
-			t.n -= 1
-			return
-		}
-	}
-	if int(t.n) < len(t.ids) {
-		t.ids[t.n] = u8(i)
-		t.n += 1
-	}
-}
-
 Note :: struct {
 	kind:     Kind,
 	parent:   Note_Id,
@@ -81,12 +44,8 @@ Note :: struct {
 	updated:  Day,
 	order:    f32, // among its siblings
 	today_at: f32, // its place on Today, among the day's log lines
-	tags:     Tags,
-	favorite: bool,
 	tint:     Tint,
-	url:      string,
-	media:    bool, // a card shows a picture
-	files:    string, // attached files, one "name|size · date" a line
+	shut:     bool, // a note collapsed in the sidebar
 	deleted:  bool,
 }
 
@@ -99,18 +58,13 @@ Log :: struct {
 	deleted: bool,
 }
 
-Tag :: struct {
-	name: string,
-	tint: Tint,
-}
-
 Store :: struct {
 	notes: [dynamic]Note, // index is the id; 0 is unused
 	logs:  [dynamic]Log,
-	tags:  [dynamic]Tag,
 	today: Day,
 	dirty: bool,
 	dirty_at: f64,
+	gen:   u64, // bumped on every change, so derived lists know to rebuild
 }
 
 db: Store
@@ -124,16 +78,6 @@ TINTS := [Tint]Color {
 	.Gray   = {0x8b, 0x8e, 0x99, 255},
 }
 
-// The lighter text colour each tint's tags use.
-TINT_TEXT := [Tint]Color {
-	.Violet = {0x9d, 0x91, 0xf4, 255},
-	.Amber  = {0xf2, 0xb2, 0x4c, 255},
-	.Green  = {0x60, 0xd4, 0xa1, 255},
-	.Sky    = {0x5b, 0xc5, 0xf5, 255},
-	.Red    = {0xee, 0x7c, 0x86, 255},
-	.Gray   = {0x9d, 0xa0, 0xa9, 255},
-}
-
 note :: proc(nid: Note_Id) -> ^Note {
 	if nid <= 0 || int(nid) >= len(db.notes) do return &db.notes[0]
 	return &db.notes[nid]
@@ -143,6 +87,34 @@ touch :: proc(n: ^Note = nil) {
 	if n != nil do n.updated = db.today
 	db.dirty = true
 	db.dirty_at = ui.t
+	db.gen += 1
+}
+
+// Each note's children, sorted, rebuilt only after a change: boards and
+// tables ask for them per row, and scanning every note each time is slow.
+@(private = "file")
+Kids :: struct {
+	gen:  u64,
+	ok:   bool,
+	of:   map[Note_Id][dynamic]Note_Id,
+}
+
+@(private = "file")
+kids: Kids
+
+kids_of :: proc(parent: Note_Id) -> []Note_Id {
+	if !kids.ok || kids.gen != db.gen {
+		for _, &v in kids.of do clear(&v)
+		for n, i in db.notes {
+			if i == 0 || n.deleted do continue
+			if n.parent not_in kids.of do kids.of[n.parent] = make([dynamic]Note_Id)
+			append(&kids.of[n.parent], Note_Id(i))
+		}
+		for _, &v in kids.of do slice.sort_by(v[:], proc(a, b: Note_Id) -> bool {return note(a).order < note(b).order})
+		kids.gen, kids.ok = db.gen, true
+	}
+	if v, ok := kids.of[parent]; ok do return v[:]
+	return nil
 }
 
 new_note :: proc(kind: Kind, parent: Note_Id, title: string) -> Note_Id {
@@ -163,17 +135,44 @@ set_text :: proc(s: ^string, v: string) {
 	touch()
 }
 
+// delete_note deletes a note and everything inside it. The last delete can
+// be undone (undo_delete), since a right click makes deleting easy.
 delete_note :: proc(nid: Note_Id) {
-	n := note(nid)
-	n.deleted = true
-	for &c, i in db.notes do if !c.deleted && c.parent == nid do delete_note(Note_Id(i))
+	clear(&undo_ids)
+	delete_tree(nid, true)
 	touch()
+}
+
+// drop_note deletes what the editor made and nobody wrote in, such as an
+// empty task left behind; it's not worth an undo.
+drop_note :: proc(nid: Note_Id) {
+	delete_tree(nid, false)
+	touch()
+}
+
+undo_ids: [dynamic]Note_Id
+
+@(private = "file")
+delete_tree :: proc(nid: Note_Id, record: bool) {
+	n := note(nid)
+	if nid == 0 || n.deleted do return
+	n.deleted = true
+	if record do append(&undo_ids, nid)
+	for i in 1 ..< len(db.notes) do if !db.notes[i].deleted && db.notes[i].parent == nid do delete_tree(Note_Id(i), record)
+}
+
+undo_delete :: proc() -> Note_Id {
+	if len(undo_ids) == 0 do return 0
+	for nid in undo_ids do note(nid).deleted = false
+	first := undo_ids[0]
+	clear(&undo_ids)
+	touch()
+	return first
 }
 
 children :: proc(parent: Note_Id, kind: Kind) -> []Note_Id {
 	out := make([dynamic]Note_Id, context.temp_allocator)
-	for n, i in db.notes do if i > 0 && !n.deleted && n.parent == parent && n.kind == kind do append(&out, Note_Id(i))
-	slice.sort_by(out[:], proc(a, b: Note_Id) -> bool {return note(a).order < note(b).order})
+	for k in kids_of(parent) do if note(k).kind == kind do append(&out, k)
 	return out[:]
 }
 
@@ -231,11 +230,44 @@ today_count :: proc() -> int {
 	return c
 }
 
+// set_done ticks or unticks a task. Ticking also ticks its open subtasks;
+// unticking leaves them, since some were likely done for real.
 set_done :: proc(nid: Note_Id, done: bool) {
 	n := note(nid)
 	n.done = done
 	n.done_on = done ? db.today : 0
 	touch(n)
+	if done do for s in children(nid, .Task) do if !note(s).done do set_done(s, true)
+}
+
+// within says whether nid is ancestor or under it.
+within :: proc(nid, ancestor: Note_Id) -> bool {
+	for p := nid; p != 0; p = note(p).parent do if p == ancestor do return true
+	return false
+}
+
+// move_page puts a page under parent, before its index-th other page.
+move_page :: proc(nid, parent: Note_Id, index: int) {
+	if parent != 0 && within(parent, nid) do return
+	others := make([dynamic]Note_Id, context.temp_allocator)
+	for o in children(parent, .Page) do if o != nid do append(&others, o)
+	n := note(nid)
+	n.parent = parent
+	n.order = order_before(others[:], index)
+	touch(n)
+}
+
+// order_before is an order that sorts before the index-th of notes.
+order_before :: proc(notes: []Note_Id, index: int) -> f32 {
+	switch {
+	case len(notes) == 0:
+		return 1
+	case index <= 0:
+		return note(notes[0]).order - 1
+	case index >= len(notes):
+		return note(notes[len(notes) - 1]).order + 1
+	}
+	return (note(notes[index - 1]).order + note(notes[index]).order) / 2
 }
 
 // put_on_today puts a task on Today, at its end.
@@ -267,7 +299,7 @@ add_log :: proc(nid: Note_Id, text: string) -> int {
 	t := libc.time(nil)
 	tm := libc.localtime(&t)
 	minute := i32(tm.tm_hour * 60 + tm.tm_min)
-	order := nid == 0 ? today_end() : 0
+	order := nid == 0 ? today_end() : f32(len(note_lines(nid, db.today)))
 	append(&db.logs, Log{note = nid, day = db.today, minute = minute, text = strings.clone(text), order = order})
 	if nid != 0 do touch(note(nid))
 	else do touch()
@@ -280,14 +312,10 @@ logs_of :: proc(nid: Note_Id) -> []int {
 	slice.sort_by(out[:], proc(a, b: int) -> bool {
 		la, lb := db.logs[a], db.logs[b]
 		if la.day != lb.day do return la.day > lb.day
-		return a > b
+		if la.order != lb.order do return la.order < lb.order
+		return a < b
 	})
 	return out[:]
-}
-
-tag_named :: proc(name: string) -> int {
-	for t, i in db.tags do if t.name == name do return i
-	return -1
 }
 
 find_by_title :: proc(title: string) -> Note_Id {
@@ -329,7 +357,7 @@ backlinks :: proc(nid: Note_Id) -> []Backlink {
 			append(&tasks, t.done && t.done_on == d ? fmt.tprintf("%s, done", t.title) : t.title)
 		}
 		ex := len(tasks) > 0 ? strings.join(tasks[:], " · ", context.temp_allocator) : line
-		append(&out, Backlink{day = d, excerpt = ex})
+		append(&out, Backlink{day = d, excerpt = unmark(ex)})
 	}
 
 	for n, i in db.notes {
@@ -338,7 +366,7 @@ backlinks :: proc(nid: Note_Id) -> []Backlink {
 			lo, hi := para_range(n.body, at)
 			ex := strip_prefix(n.body[lo:hi])
 			if dot := strings.index(ex, ". "); dot >= 0 do ex = ex[:dot]
-			append(&out, Backlink{from = Note_Id(i), excerpt = ex})
+			append(&out, Backlink{from = Note_Id(i), excerpt = unmark(ex)})
 		}
 	}
 	return out[:]
@@ -429,5 +457,6 @@ insert_after :: proc(after: Note_Id, kind: Kind) -> Note_Id {
 	}
 	nid := new_note(kind, parent, "")
 	note(nid).order = (order + next) / 2
+	touch()
 	return nid
 }

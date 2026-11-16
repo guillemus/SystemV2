@@ -12,10 +12,11 @@ import "core:strings"
 //
 //   shot:path.png   save this frame
 //   go:today|board|task|note
-//   view:board|list|table
+//   view:board|table
 //   click:x,y  dbl:x,y  move:x,y  down:x,y  up:x,y
 //   type:text  key:enter|esc|tab|backspace|left|right|up|down|cmd+a|...
-//   peek:title  search:query  wait  idle
+//   rclick:x,y  wheel:dy  hwheel:dx  swheel:dy  open:title  search:query
+//   wait  idle
 //   state  frames  mem  bench:N  quit (see control.odin)
 
 Script :: struct {
@@ -38,8 +39,8 @@ script_init :: proc() {
 	if s == "" do return
 	script.on = true
 	for part in strings.split(s, ";") {
-		p := strings.trim_space(part)
-		if p != "" do append(&script.steps, strings.clone(p))
+		p := strings.trim_left_space(part)
+		if strings.trim_space(p) != "" do append(&script.steps, strings.clone(p))
 	}
 }
 
@@ -161,28 +162,27 @@ run :: proc(s: string) {
 		case "today":
 			go_today()
 		case "board":
-			go_board(find_by_title("Backlog"))
+			if bs := of_kind(.Board); len(bs) > 0 do go_board(bs[0])
 		case "task":
-			open_note(find_by_title("proper review workflow"))
+			open_note(find_by_title("Scrollbars everywhere"))
 		case "note":
-			open_note(find_by_title("Feature list"))
+			open_note(find_by_title("SystemV2"))
 		}
 	case "view":
 		switch arg {
 		case "board":
 			app.view = .Board
-		case "list":
-			app.view = .List
 		case "table":
 			app.view = .Table
 		}
-	case "peek":
-		open_peek(find_by_title(arg))
+	case "open":
+		open_note(find_by_title(arg))
 	case "search":
 		open_search()
 		set_text(&app.query, arg)
-	case "filter":
-		open_board_menu(.Filter, {439, 103})
+	case "rclick":
+		plat.mouse = point(arg)
+		plat.rpressed = true
 	case "move":
 		plat.mouse = point(arg)
 	case "down":
@@ -211,9 +211,15 @@ run :: proc(s: string) {
 		k, m := key_named(arg)
 		append(&plat.events, Input_Event{kind = .Key, key = k, mods = m})
 		plat.mods = m
-	case "wheel":
+	case "wheel", "hwheel", "swheel":
+		// swheel is a mouse wheel notch with Shift held.
 		v, _ := strconv.parse_f32(arg)
-		plat.wheel.y = v
+		if cmd == "hwheel" do plat.wheel.x = v
+		else do plat.wheel.y = v
+		if cmd == "swheel" {
+			plat.wheel_step = true
+			plat.mods = {.Shift}
+		}
 	case "wait":
 	case "idle":
 		script.idle = now()

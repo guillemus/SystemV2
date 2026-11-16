@@ -1,7 +1,5 @@
 package systemv2
 
-import "core:fmt"
-
 // The small parts every screen is made of, sized and coloured as the
 // designs' components are. Each draws at x and a vertical centre or top, and
 // returns its width, so rows lay out by adding widths and gaps as flexbox does.
@@ -70,33 +68,6 @@ checkbox :: proc(cid: Id, x, cy: f32, done: bool, size: Check_Size = .Default) -
 	return c
 }
 
-// lh is the line height the tag's text inherits: 1.65 in a page's doc, where
-// it sits lower in the same 20px chip.
-tag :: proc(x, y: f32, label: string, tint: Tint, lh: f32 = 1.45) -> f32 {
-	st := style(.Medium, 11.5, TINT_TEXT[tint])
-	w := measure(label, st) + 14
-	rrect({x, y, w, 20}, 5, with_alpha(TINTS[tint], 0.129))
-	text(x + 7, y + 2, label, st, lh - 0.25)
-	return w
-}
-
-tag_width :: proc(label: string) -> f32 {
-	return measure(label, style(.Medium, 11.5, TEXT)) + 14
-}
-
-today_pill :: proc(x, y: f32, label := "Today") -> f32 {
-	st := style(.Semibold, 11.5, ACCENT)
-	w := 7 + 11 + 4 + measure(label, st) + 7
-	rrect({x, y, w, 20}, 5, with_alpha(ACCENT, 0.129))
-	draw_icon(.Sun, x + 7, y + 4.5, 11, 11, ACCENT, 2)
-	mid_text(x + 22, y + 10, label, st)
-	return w
-}
-
-today_pill_width :: proc(label := "Today") -> f32 {
-	return 7 + 11 + 4 + measure(label, style(.Semibold, 11.5, ACCENT)) + 7
-}
-
 list_pill :: proc(x, y: f32, label: string, tint: Tint) -> f32 {
 	st := style(.Regular, 11.5, MUTED)
 	w := 7 + 6 + 5 + measure(label, st) + 7
@@ -106,39 +77,20 @@ list_pill :: proc(x, y: f32, label: string, tint: Tint) -> f32 {
 	return w
 }
 
-carried :: proc(x, y: f32, days: int) -> f32 {
-	label := fmt.tprintf("day %d", days)
-	st := style(.Medium, 11.5, AMBER)
-	w := measure(label, st) + 14
-	rrect({x, y, w, 20}, 5, with_alpha(AMBER, 0.122))
-	text(x + 7, y + 1, label, st)
-	return w
-}
-
-meta :: proc(x, cy: f32, icon: Icon, value: string, draw := true) -> f32 {
-	st := style(.Regular, 11.5, MUTED)
-	w := 12 + 4 + measure(value, st)
-	if draw {
-		draw_icon(icon, x, cy - 6, 12, 12, MUTED, 1.75)
-		mid_text(x + 16, cy, value, st)
-	}
-	return w
-}
-
 Status_Kind :: enum u8 {
 	Today,
-	Backlog,
+	Open,
 	Done,
 }
 
 status :: proc(x, cy: f32, s: Status_Kind) -> f32 {
-	label := s == .Today ? "Today" : s == .Backlog ? "Backlog" : "Done"
+	label := s == .Today ? "Today" : s == .Open ? "Open" : "Done"
 	r := Rect{x, cy - 4, 8, 8}
 	switch s {
 	case .Today:
 		rrect(r, 4, with_alpha(ACCENT, 0.451))
 		stroke(r, 4, 1.5, ACCENT)
-	case .Backlog:
+	case .Open:
 		stroke(r, 4, 1.5, MUTED)
 	case .Done:
 		rrect(r, 4, GREEN)
@@ -158,40 +110,6 @@ kbd :: proc(x, cy: f32, label: string, color: Color, bg: Color, border: Color = 
 	return r.width
 }
 
-Chip_Kind :: enum u8 {
-	Lists,
-	Filter,
-	Ghost,
-}
-
-// chip draws one of the board's header chips, and says whether it was
-// clicked.
-chip :: proc(cid: Id, x, cy: f32, label: string, kind: Chip_Kind, open := false) -> (w: f32, click: bool) {
-	st := style(.Medium, 13, MUTED)
-	tw := measure(label, st)
-	w = 10 + tw + 10
-	if kind != .Ghost do w += 14 + 6
-	if kind != .Filter do w += 6 + 12
-	r := Rect{x, cy - 14, w, 28}
-	click = clicked(cid, r)
-	h := ui.hot == cid
-	if kind != .Ghost do rrect(r, 8, h || open ? RAISED : SURFACE)
-	else if h || open do rrect(r, 8, SURFACE)
-	at := x + 10
-	switch kind {
-	case .Lists:
-		draw_icon(.Bookmark, at, cy - 7, 14, 14, MUTED)
-		at += 20
-	case .Filter:
-		draw_icon(.Filter, at, cy - 7, 14, 14, MUTED)
-		at += 20
-	case .Ghost:
-	}
-	at += mid_text(at, cy, label, st)
-	if kind != .Filter do draw_icon(.Chevron_Down, at + 6, cy - 6, 12, 12, MUTED, 2)
-	return
-}
-
 // icon_button is a square hit area with an icon in its middle.
 icon_button :: proc(bid: Id, r: Rect, icon: Icon, size: f32, color: Color, stroke_w: f32 = 1.75, radius: f32 = 6) -> bool {
 	c := clicked(bid, r)
@@ -204,26 +122,4 @@ icon_button :: proc(bid: Id, r: Rect, icon: Icon, size: f32, color: Color, strok
 // do: 11px semibold, spaced out.
 section_label :: proc(x, y: f32, label: string, color := FAINT) -> f32 {
 	return text(x, y, upper(label), style(.Semibold, 11, color, 0.88)) - x
-}
-
-// tags_width measures a run of tags with 6 between them.
-tags_width :: proc(tags: Tags) -> f32 {
-	t := tags
-	w: f32 = 0
-	for i, k in tag_ids(&t) {
-		if int(i) >= len(db.tags) do continue
-		w += tag_width(db.tags[i].name) + (k > 0 ? 6 : 0)
-	}
-	return w
-}
-
-draw_tags :: proc(x, y: f32, tags: Tags, lh: f32 = 1.45) -> f32 {
-	t := tags
-	at := x
-	for i, k in tag_ids(&t) {
-		if int(i) >= len(db.tags) do continue
-		if k > 0 do at += 6
-		at += tag(at, y, db.tags[i].name, db.tags[i].tint, lh)
-	}
-	return at - x
 }

@@ -22,13 +22,28 @@ description = "Build the optimized binary into build/systemv2"
 depends = ["sqlite"]
 run = ["mkdir -p build", "odin build src -out:build/systemv2 -o:speed \"$LINK\""]
 
-[tasks.dev]
-description = "Build unoptimized and open the window"
+# Development runs on build/dev.db, filled with the sample notes the first
+# time; production (`run`) on your real store, which starts empty.
+[tasks.build-dev]
+description = "Build unoptimized into build/systemv2-dev"
 depends = ["sqlite"]
-run = ["mkdir -p build", "odin build src -out:build/systemv2-dev -o:none \"$LINK\"", "./build/systemv2-dev"]
+run = ["mkdir -p build", "odin build src -out:build/systemv2-dev -o:none \"$LINK\""]
+
+[tasks.dev]
+description = "Build unoptimized and open it on the development store"
+depends = ["build-dev"]
+env = { SV2_DB = "build/dev.db", SV2_SEED = "sample" }
+run = "./build/systemv2-dev"
+
+[tasks.db]
+description = "Refill the development store: mise run db [sample|empty|stale|big|edge]"
+depends = ["build-dev"]
+env = { SV2_DB = "build/dev.db" }
+run = "./build/systemv2-dev seed ${usage_scenario:-sample}"
+usage = 'arg "[scenario]" default="sample"'
 
 [tasks.run]
-description = "Build optimized and open the window"
+description = "Build optimized and open it on your real store"
 depends = ["build"]
 run = "./build/systemv2"
 
@@ -48,7 +63,7 @@ description = "Save a screenshot of each screen into build/shots"
 depends = ["build"]
 run = """
 mkdir -p build/shots
-SV2_DB=:memory: SV2_TODAY=2026-11-07 SV2_SIZE=1440x1260 SV2_DO="shot:build/shots/today.png;go:board;shot:build/shots/board.png;view:list;shot:build/shots/list.png;view:table;shot:build/shots/table.png;go:task;shot:build/shots/task.png;go:note;shot:build/shots/note.png;quit" ./build/systemv2
+SV2_DB=:memory: SV2_SEED=sample SV2_TODAY=2026-11-15 SV2_SIZE=1440x900 SV2_DO="shot:build/shots/today.png;go:board;shot:build/shots/board.png;view:table;shot:build/shots/table.png;go:task;shot:build/shots/task.png;go:note;shot:build/shots/note.png;quit" ./build/systemv2
 """
 
 [tasks.clean]
@@ -60,4 +75,53 @@ run = "rm -rf build"
 [tasks.control]
 description = "Run the app for `build/systemv2 ctl` to drive"
 depends = ["build"]
-run = "SV2_DB=:memory: SV2_TODAY=2026-11-07 SV2_CONTROL=1 exec ./build/systemv2"
+run = "SV2_DB=:memory: SV2_SEED=sample SV2_TODAY=2026-11-15 SV2_CONTROL=1 exec ./build/systemv2"
+
+# The icon is drawn in assets/icon.svg; this renders it into the PNG the
+# window uses and the .icns the app bundle uses. QuickLook draws SVG
+# gradients properly, which ImageMagick doesn't.
+[tasks.icon]
+description = "Render assets/icon.svg into assets/icon.png and assets/icon.icns"
+sources = ["assets/icon.svg"]
+outputs = ["assets/icon.png", "assets/icon.icns"]
+run = """
+set -e
+t=$(mktemp -d)
+qlmanage -t -s 1024 -o "$t" assets/icon.svg >/dev/null
+mkdir "$t/icon.iconset"
+for s in 16 32 128 256 512; do
+  sips -z $s $s "$t/icon.svg.png" --out "$t/icon.iconset/icon_${s}x${s}.png" >/dev/null
+  d=$((s * 2))
+  sips -z $d $d "$t/icon.svg.png" --out "$t/icon.iconset/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$t/icon.iconset" -o assets/icon.icns
+sips -z 256 256 "$t/icon.svg.png" --out assets/icon.png >/dev/null
+rm -rf "$t"
+"""
+
+# A double-clickable SystemV2.app, on your real store.
+[tasks.app]
+description = "Build build/SystemV2.app with its icon"
+depends = ["build", "icon"]
+run = """
+set -e
+a=build/SystemV2.app/Contents
+rm -rf build/SystemV2.app
+mkdir -p "$a/MacOS" "$a/Resources"
+cp build/systemv2 "$a/MacOS/systemv2"
+cp assets/icon.icns "$a/Resources/icon.icns"
+cat > "$a/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>SystemV2</string>
+  <key>CFBundleIdentifier</key><string>dev.systemv2.notes</string>
+  <key>CFBundleExecutable</key><string>systemv2</string>
+  <key>CFBundleIconFile</key><string>icon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+echo "built build/SystemV2.app"
+"""

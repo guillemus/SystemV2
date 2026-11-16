@@ -4,6 +4,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:c"
 import "core:fmt"
+import "core:image/png"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -81,30 +82,31 @@ Cursor :: enum u8 {
 }
 
 Platform :: struct {
-	window:    ^sdl.Window,
-	shown:     bool,
-	quit:      bool,
-	w, h:      f32, // window size in points
-	density:   f32, // pixels per point
-	mouse:     Vec2,
-	down:      bool,
-	pressed:   bool,
-	released:  bool,
-	clicks:    int, // 1, 2 or 3 on the press that made them
-	rpressed:  bool,
-	wheel:     Vec2,
-	mods:      Mods,
-	events:    [dynamic]Input_Event,
+	window:     ^sdl.Window,
+	shown:      bool,
+	quit:       bool,
+	w, h:       f32, // window size in points
+	density:    f32, // pixels per point
+	mouse:      Vec2,
+	down:       bool,
+	pressed:    bool,
+	released:   bool,
+	clicks:     int, // 1, 2 or 3 on the press that made them
+	rpressed:   bool,
+	wheel:      Vec2,
+	wheel_step: bool, // the wheel came from a mouse's notches, not a trackpad
+	mods:       Mods,
+	events:     [dynamic]Input_Event,
 	// The input method's text being composed, shown in place until committed.
-	ime:       string,
-	ime_caret: int,
-	cursors:   [Cursor]^sdl.Cursor,
-	cursor:    Cursor,
-	input:     bool, // anything came in for this frame
-	hidden:    bool, // a scripted run never shows its window
-	dropped:   [dynamic]string, // files dropped on the window or picked, this frame
-	full:      bool, // the window is full screen, with no traffic lights to make room for
-	no_drag:   [4]Rect, // what in the top bar takes clicks instead of moving the window
+	ime:        string,
+	ime_caret:  int,
+	cursors:    [Cursor]^sdl.Cursor,
+	cursor:     Cursor,
+	input:      bool, // anything came in for this frame
+	hidden:     bool, // a scripted run never shows its window
+	dropped:    [dynamic]string, // files dropped on the window or picked, this frame
+	full:       bool, // the window is full screen, with no traffic lights to make room for
+	no_drag:    [4]Rect, // what in the top bar takes clicks instead of moving the window
 }
 
 // Files picked in the open dialog arrive on whatever thread the system
@@ -135,6 +137,18 @@ die :: proc(what: string) -> ! {
 	os.exit(1)
 }
 
+// window_icon gives the Dock an icon when run as a bare binary; the .app
+// bundle (mise run app) has its own.
+@(private = "file")
+window_icon :: proc() {
+	img, err := png.load_from_bytes(#load("../assets/icon.png"), {.alpha_add_if_missing}, context.temp_allocator)
+	if err != nil || img.depth != 8 do return
+	surf := sdl.CreateSurfaceFrom(i32(img.width), i32(img.height), .RGBA32, raw_data(img.pixels), i32(img.width * 4))
+	if surf == nil do return
+	_ = sdl.SetWindowIcon(plat.window, surf)
+	sdl.DestroySurface(surf)
+}
+
 platform_init :: proc(w, h: i32, hidden: bool) {
 	_ = sdl.SetHint(sdl.HINT_MAC_SCROLL_MOMENTUM, "1")
 	if !sdl.Init({.VIDEO}) do die("SDL_Init")
@@ -143,6 +157,7 @@ platform_init :: proc(w, h: i32, hidden: bool) {
 	plat.window = sdl.CreateWindow("Notes", w, h, {.RESIZABLE, .HIGH_PIXEL_DENSITY, .HIDDEN})
 	if plat.window == nil do die("SDL_CreateWindow")
 	_ = sdl.SetWindowMinimumSize(plat.window, 980, 560)
+	window_icon()
 	window_chrome()
 	_ = sdl.StartTextInput(plat.window)
 
@@ -195,6 +210,7 @@ now :: proc() -> f64 {
 platform_poll :: proc(wait: bool, timeout: f64) {
 	plat.pressed, plat.released, plat.rpressed = false, false, false
 	plat.wheel = {}
+	plat.wheel_step = false
 	plat.input = false
 	clear(&plat.events)
 	clear(&plat.dropped)
@@ -339,6 +355,9 @@ platform_event :: proc(e: ^sdl.Event) {
 		// SDL reports trackpad scrolls in tenths of a point; scale to points
 		// so content moves under the fingers.
 		plat.wheel += Vec2{e.wheel.x, e.wheel.y} * 10
+		// Notches come as whole lines; trackpads send fractions, already smooth.
+		w := e.wheel.y != 0 ? e.wheel.y : e.wheel.x
+		if w != 0 && w == f32(i64(w)) do plat.wheel_step = true
 	case .DROP_FILE:
 		append(&plat.dropped, strings.clone(string(e.drop.data), context.temp_allocator))
 	case .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN:

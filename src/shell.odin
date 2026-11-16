@@ -3,7 +3,7 @@ package systemv2
 import "core:fmt"
 
 // The frame around every screen: the top bar with search and New, and the
-// sidebar with Today, favorites, boards and the tree of notes.
+// sidebar with Today, the boards and the tree of notes.
 
 TOP :: 52
 SIDEBAR :: 252
@@ -51,7 +51,7 @@ top_bar :: proc() {
 // new_page makes a note in parent and opens it, its title ready for typing.
 new_page :: proc(parent: Note_Id) {
 	nid := new_note(.Page, parent, "")
-	if parent != 0 do app.tree_open[parent] = true
+	if parent != 0 do unshut(parent)
 	open_note(nid)
 	focus_later(id("page-title", int(nid)))
 }
@@ -60,6 +60,7 @@ Row_Icon :: enum u8 {
 	None,
 	Board,
 	Note,
+	Folder,
 }
 
 // sidebar_row draws a row of the sidebar and says whether it was clicked;
@@ -75,12 +76,15 @@ sidebar_row :: proc(
 	open := false,
 	count := -1,
 	spacer := false,
+	nid: Note_Id = 0,
 ) -> (
 	click, toggled: bool,
 ) {
 	r := Rect{x, y, 236, 28}
-	click = clicked(rid, r)
-	h := ui.hot == rid
+	renaming := nid != 0 && app.renaming == nid
+	click = !renaming && clicked(rid, r)
+	if nid != 0 do right_click(rid, r, nid)
+	h := ui.hot == rid || (nid != 0 && app.menu.open && app.menu.nid == nid)
 	if active do rrect(r, 7, RAISED)
 	else if h do rrect(r, 7, HOVER)
 
@@ -107,6 +111,9 @@ sidebar_row :: proc(
 	case .Note:
 		draw_icon(.Note, at, cy - 7, 14, 14, MUTED)
 		at += 21
+	case .Folder:
+		draw_icon(.Folder, at, cy - 7, 14, 14, MUTED)
+		at += 21
 	case .None:
 	}
 	color := active || h ? TEXT : MUTED
@@ -118,6 +125,10 @@ sidebar_row :: proc(
 		cw = measure(cs, cst)
 		mid_text(right - cw, cy, cs, cst)
 		cw += 7
+	}
+	if renaming {
+		rename_field(nid, at, cy, right - at)
+		return
 	}
 	mid_text(at, cy, fit(label == "" ? "Untitled" : label, style(.Regular, 13, color), right - cw - at), style(.Regular, 13, label == "" ? FAINT : color))
 	return
@@ -166,28 +177,15 @@ sidebar :: proc() {
 		draw_icon(.Sun, x + 8, y + 7.5, 15, 15, ACCENT)
 		color := active || ui.hot == tid ? TEXT : MUTED
 		mid_text(x + 32, y + 15, "Today", style(.Medium, 13, color))
-		cs := fmt.tprintf("%d", today_count())
-		cst := style(.Medium, 11.5, color)
-		mid_text(x + 236 - 8 - measure(cs, cst), y + 15, cs, cst)
+		if c := today_count(); c > 0 {
+			cs := fmt.tprintf("%d", c)
+			cst := style(.Medium, 11.5, color)
+			mid_text(x + 236 - 8 - measure(cs, cst), y + 15, cs, cst)
+		}
 		y += 30 + 1
 	}
-
-	sh, _ := section(x, y, "Favorites", 0)
-	y += sh + 1
-	favs := make([dynamic]Note_Id, context.temp_allocator)
-	for b in of_kind(.Board) do if note(b).favorite do append(&favs, b)
-	for n, i in db.notes do if i > 0 && !n.deleted && n.favorite && n.kind != .Board do append(&favs, Note_Id(i))
-	for f in favs {
-		n := note(f)
-		active := (n.kind == .Board && app.screen == .Board && app.board == f) || (app.screen == .Page && app.page == f)
-		if c, _ := sidebar_row(id("fav", int(f)), x, y, n.title, n.kind == .Board ? .Board : .Note, active); c {
-			open_note(f)
-		}
-		y += 28 + 1
-	}
-
-	add: bool
-	sh, add = section(x, y, "Boards", id("add-board"))
+	y += 8
+	sh, add := section(x, y, "Boards", id("add-board"))
 	if add {
 		b := new_note(.Board, 0, "")
 		go_board(b)
@@ -197,27 +195,120 @@ sidebar :: proc() {
 	for b in of_kind(.Board) {
 		n := note(b)
 		active := app.screen == .Board && app.board == b
-		if c, _ := sidebar_row(id("board", int(b)), x, y, n.title, .Board, active, count = open_count(b)); c do go_board(b)
+		oc := open_count(b)
+		if c, _ := sidebar_row(id("board", int(b)), x, y, n.title, .Board, active, count = oc > 0 ? oc : -1, nid = b); c do go_board(b)
 		y += 28 + 1
 	}
 
 	sh, add = section(x, y, "Notes", id("add-note"))
 	if add do new_page(0)
 	y += sh + 1
+	td := &app.tree_drag
+	if td.page != 0 do td.ok = false
 	tree :: proc(parent: Note_Id, depth: int, x: f32, y: ^f32) {
+		td := &app.tree_drag
+		k := 0 // the row's place among its siblings, the dragged page left out
 		for p in children(parent, .Page) {
 			n := note(p)
 			kids := len(children(p, .Page)) > 0
-			open := app.tree_open[p]
+			open := !n.shut
 			active := app.screen == .Page && app.page == p
-			c, t := sidebar_row(id("tree", int(p)), x, y^, n.title, .Note, active, depth, kids, open, spacer = !kids)
+			rid := id("tree", int(p))
+			c, t := sidebar_row(rid, x, y^, n.title, kids ? .Folder : .Note, active, depth, kids, open, spacer = !kids, nid = p)
 			if c do open_note(p)
-			if t do app.tree_open[p] = !open
+			if t {
+				n.shut = open
+				touch()
+			}
+			if is_active(rid) && ui.dragging && td.page == 0 && app.renaming != p do td^ = {page = p}
+			if td.page != 0 && td.page != p && !within(p, td.page) {
+				tree_target(p, parent, k, depth, kids && open, {x, y^, 236, 29})
+			}
+			if p != td.page do k += 1
 			y^ += 28 + 1
 			if kids && open do tree(p, depth + 1, x, y)
 		}
 	}
 	tree(0, 0, x, &y)
+	if td.page != 0 {
+		// Below the tree, a page goes last at the top level.
+		if !td.ok && plat.mouse.x < SIDEBAR && plat.mouse.y >= y {
+			td.parent, td.index, td.ok, td.into = 0, 1 << 30, true, false
+			td.mark = {x + 8, y - 1, 236 - 16, 2}
+		}
+		tree_drop()
+	}
 	y += 14 - 1
 	scroll_end(sid, y + off - TOP)
+	if td.page != 0 do tree_ghost()
+}
+
+// tree_target sees whether the dragged page would land at row p: its top
+// quarter puts it before p, its bottom quarter after (or first inside, when
+// p is open), and its middle inside p, last.
+@(private = "file")
+tree_target :: proc(p, parent: Note_Id, k, depth: int, open: bool, r: Rect) {
+	td := &app.tree_drag
+	if !contains(r, plat.mouse) do return
+	f := (plat.mouse.y - r.y) / r.height
+	indent := r.x + 8 + f32(depth) * 16
+	td.ok = true
+	td.into = false
+	switch {
+	case f < 0.25:
+		td.parent, td.index = parent, k
+		td.mark = {indent, r.y - 1, r.x + r.width - 8 - indent, 2}
+	case f > 0.75 && open:
+		td.parent, td.index = p, 0
+		td.mark = {indent + 16, r.y + r.height - 1, r.x + r.width - 24 - indent, 2}
+	case f > 0.75:
+		td.parent, td.index = parent, k + 1
+		td.mark = {indent, r.y + r.height - 1, r.x + r.width - 8 - indent, 2}
+	case:
+		td.parent, td.index, td.into = p, 1 << 30, true
+		td.mark = {r.x, r.y, r.width, r.height - 1}
+		// Held over a closed page, it opens to show where it would go.
+		if open || len(children(p, .Page)) == 0 do break
+		if td.hover != p {
+			td.hover, td.hover_at = p, ui.t
+		} else if ui.t - td.hover_at > 0.6 {
+			unshut(p)
+		} else {
+			wake_in(td.hover_at + 0.6 - ui.t)
+		}
+	}
+	if !td.into do td.hover = 0
+}
+
+@(private = "file")
+tree_drop :: proc() {
+	td := &app.tree_drag
+	ui.cursor = .Grabbing
+	if td.ok {
+		if td.into {
+			stroke(td.mark, 7, 1.5, ACCENT)
+		} else {
+			rrect(td.mark, 1, ACCENT)
+		}
+	}
+	if !plat.down {
+		if td.ok {
+			move_page(td.page, td.parent, td.index)
+			if td.parent != 0 do unshut(td.parent)
+		}
+		td^ = {}
+	}
+}
+
+// tree_ghost is the dragged page's name, under the mouse.
+@(private = "file")
+tree_ghost :: proc() {
+	n := note(app.tree_drag.page)
+	st := style(.Regular, 13, TEXT)
+	label := fit(n.title == "" ? "Untitled" : n.title, st, 180)
+	r := Rect{plat.mouse.x + 12, plat.mouse.y - 12, 8 + 14 + 7 + measure(label, st) + 10, 26}
+	shadow(r, 7, {0, 6}, 16, 0, {0, 0, 0, 120})
+	rrect(r, 7, RAISED)
+	draw_icon(len(children(app.tree_drag.page, .Page)) > 0 ? .Folder : .Note, r.x + 8, r.y + 6, 14, 14, MUTED)
+	mid_text(r.x + 29, r.y + 13, label, st)
 }

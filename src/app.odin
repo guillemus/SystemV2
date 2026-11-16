@@ -1,5 +1,6 @@
 package systemv2
 
+import "core:fmt"
 import "core:strings"
 
 // What's on screen, apart from the notes themselves: which screen, which
@@ -14,7 +15,6 @@ Screen :: enum u8 {
 
 View :: enum u8 {
 	Board,
-	List,
 	Table,
 }
 
@@ -32,53 +32,56 @@ Place :: struct {
 }
 
 App :: struct {
-	screen:        Screen,
-	board:         Note_Id,
-	page:          Note_Id,
-	view:          View,
-	peek:          Note_Id,
-	peek_t:        f32, // how far the peek panel has slid in, 0 to 1
-	peek_shown:    Note_Id, // what the panel shows while it slides out
-	search:        bool,
-	search_t:      f32,
-	query:         string,
-	scope:         Search_Scope,
-	search_at:     int,
-	filter:        bool,
-	filter_tags:   Tag_Set,
-	hide_done:     bool,
-	tree_open:     map[Note_Id]bool,
-	day_open:      map[Day]bool,
-	earlier_open:  map[Note_Id]bool, // a Today task's subtasks done on earlier days
-	older:         int, // how many more earlier days are shown
-	back:          [dynamic]Place,
-	forward:       [dynamic]Place,
-	adding:        Note_Id, // the list whose "Add a note" field is open
-	adding_text:   string,
-	composer:      string,
-	log_text:      string,
-	subtask_text:  string,
-	adding_sub:    Note_Id,
-	fresh:         Note_Id, // a subtask just made, deleted if left empty
-	fresh_ctx:     int,
-	tag_menu:      Note_Id, // the note whose tag menu is open
-	tag_at:        Vec2,
-	tag_frame:     u64,
-	tag_query:     string,
-	more_log:      bool, // the peek shows its whole log
-	only_list:     Note_Id, // the board shows just this list
-	board_x:       f32, // how far the columns are scrolled sideways
-	board_menu:    Board_Menu,
-	board_menu_at: Vec2,
-	board_menu_frame: u64,
-	drag:          Drag,
-	menu:          Note_Id, // a note whose ⋯ menu is open
-	toast:         string,
-	toast_t:       f64,
+	screen:       Screen,
+	board:        Note_Id,
+	page:         Note_Id,
+	view:         View,
+	search:       bool,
+	search_t:     f32,
+	query:        string,
+	scope:        Search_Scope,
+	search_at:    int,
+	day_open:     map[Day]bool,
+	older:        int, // how many more earlier days are shown
+	back:         [dynamic]Place,
+	forward:      [dynamic]Place,
+	adding:       Note_Id, // the list whose "Add a card" field is open
+	adding_text:  string,
+	composer:     string,
+	log_text:     string,
+	fresh:        Note_Id, // a subtask just made, deleted if left empty
+	fresh_ctx:    int,
+	board_x:      f32, // how far the columns are scrolled sideways
+	board_x_to:   f32, // and where that is gliding to
+	show_list:    Note_Id, // a list just made, scrolled into view
+	drag:         Drag,
+	tree_drag:    Tree_Drag,
+	list_menu:    Note_Id, // the task whose "Move to list" menu is open
+	list_at:      Vec2,
+	list_frame:   u64,
+	list_query:   string,
+	menu:         Menu, // the right-click menu
+	renaming:     Note_Id, // a sidebar row being renamed in place
+	toast:        string,
+	toast_t:      f64,
+	toast_undo:   bool, // the toast offers to undo a delete
+}
+
+// A page dragged in the sidebar tree, and where it would land.
+Tree_Drag :: struct {
+	page:     Note_Id,
+	parent:   Note_Id,
+	index:    int,
+	ok:       bool,
+	mark:     Rect, // the line between rows, or the row it would go into
+	into:     bool,
+	hover:    Note_Id, // a closed row held over, opened after a moment
+	hover_at: f64,
 }
 
 Drag :: struct {
 	card:   Note_Id,
+	col:    Note_Id, // or a whole list, dragged by its head
 	grab:   Vec2, // where in the card it was taken
 	size:   Vec2,
 	list:   Note_Id, // the list it would drop into
@@ -100,12 +103,15 @@ go :: proc(p: Place) {
 }
 
 set_place :: proc(p: Place) {
+	// A note made and left without a word in it goes again.
+	if app.screen == .Page && app.page != p.page && app.page != 0 {
+		n := note(app.page)
+		if !n.deleted && n.kind == .Page && n.title == "" && n.body == "" && len(kids_of(app.page)) == 0 do drop_note(app.page)
+	}
 	app.screen, app.board, app.page = p.screen, p.board, p.page
-	app.filter = false
-	app.board_menu = .None
-	app.board_x = 0
+	app.board_x, app.board_x_to = 0, 0
 	app.adding = 0
-	app.menu = 0
+	app.menu = {}
 	blur()
 	scroll_reset(id("main"))
 }
@@ -133,7 +139,6 @@ go_board :: proc(b: Note_Id) {
 // open_note shows a task or page whole; a board opens as a board.
 open_note :: proc(nid: Note_Id) {
 	n := note(nid)
-	app.peek = 0
 	switch n.kind {
 	case .Board:
 		go_board(nid)
@@ -142,7 +147,7 @@ open_note :: proc(nid: Note_Id) {
 	case .Page, .Task:
 		go({screen = .Page, page = nid})
 		// Its place in the tree shows.
-		for p := n.parent; p != 0; p = note(p).parent do app.tree_open[p] = true
+		for p := n.parent; p != 0; p = note(p).parent do unshut(p)
 	}
 }
 
@@ -157,13 +162,38 @@ follow_link :: proc(title: string) {
 		// A link to nothing makes the note, as in Obsidian.
 		nid = new_note(.Page, 0, title)
 	}
-	if note(nid).kind == .Task && app.screen != .Page do open_peek(nid)
-	else do open_note(nid)
+	open_note(nid)
 }
 
-toast :: proc(s: string) {
-	app.toast = s
+// unshut opens a note in the sidebar, to show what's inside it.
+unshut :: proc(nid: Note_Id) {
+	if !note(nid).shut do return
+	note(nid).shut = false
+	touch()
+}
+
+toast :: proc(s: string, undo := false) {
+	// Callers pass temp strings, which die at the end of the frame.
+	delete(app.toast)
+	app.toast = strings.clone(s)
 	app.toast_t = ui.t
+	app.toast_undo = undo
+}
+
+// remove deletes a note for good, but says so with a way back.
+remove :: proc(nid: Note_Id) {
+	n := note(nid)
+	title := n.title == "" ? "Untitled" : n.title
+	delete_note(nid)
+	toast(fmt.tprintf("Deleted “%s”", title), true)
+}
+
+undo_remove :: proc() {
+	nid := undo_delete()
+	delete(app.toast)
+	app.toast = ""
+	if nid == 0 do return
+	toast(fmt.tprintf("Restored “%s”", note(nid).title == "" ? "Untitled" : note(nid).title))
 }
 
 // set_ui sets a string of the app's own state, which isn't saved.

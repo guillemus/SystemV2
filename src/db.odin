@@ -3,7 +3,6 @@ package systemv2
 import "core:c"
 import "core:fmt"
 import "core:os"
-import "core:strconv"
 import "core:strings"
 
 // Notes live in SQLite. The whole store is small, so it loads at start and
@@ -16,6 +15,10 @@ Stmt :: struct {}
 
 SQLITE_OK :: 0
 SQLITE_ROW :: 100
+SQLITE_DONE :: 101
+SQLITE_INTEGER :: 1
+SQLITE_FLOAT :: 2
+SQLITE_NULL :: 5
 SQLITE_TRANSIENT := rawptr(~uintptr(0))
 
 @(default_calling_convention = "c")
@@ -34,6 +37,9 @@ foreign sqlite {
 	sqlite3_column_text :: proc(s: ^Stmt, i: c.int) -> cstring ---
 	sqlite3_column_int64 :: proc(s: ^Stmt, i: c.int) -> i64 ---
 	sqlite3_column_double :: proc(s: ^Stmt, i: c.int) -> f64 ---
+	sqlite3_column_count :: proc(s: ^Stmt) -> c.int ---
+	sqlite3_column_name :: proc(s: ^Stmt, i: c.int) -> cstring ---
+	sqlite3_column_type :: proc(s: ^Stmt, i: c.int) -> c.int ---
 }
 
 sql: ^Sqlite
@@ -48,7 +54,6 @@ CREATE TABLE IF NOT EXISTS notes (
 CREATE TABLE IF NOT EXISTS logs (
 	id INTEGER PRIMARY KEY, note INTEGER, day INTEGER, minute INTEGER, text TEXT, ord REAL, deleted INTEGER
 );
-CREATE TABLE IF NOT EXISTS tags (id INTEGER PRIMARY KEY, name TEXT, tint INTEGER);
 `
 
 // db_path is $SV2_DB, or the app's file in Application Support.
@@ -60,11 +65,13 @@ db_path :: proc() -> string {
 	return fmt.tprintf("%s/notes.db", dir)
 }
 
-exec :: proc(q: string) {
+exec :: proc(q: string, quiet := false) -> bool {
 	err: cstring
 	if sqlite3_exec(sql, strings.clone_to_cstring(q, context.temp_allocator), nil, nil, &err) != SQLITE_OK {
-		fmt.eprintln("systemv2: sql:", err)
+		if !quiet do fmt.eprintln("systemv2: sql:", err)
+		return false
 	}
+	return true
 }
 
 prepare :: proc(q: string) -> ^Stmt {
@@ -96,21 +103,26 @@ col_int :: proc(st: ^Stmt, i: int) -> i64 {
 	return sqlite3_column_int64(st, c.int(i))
 }
 
-// db_open loads the store, or seeds it on a first run.
-db_open :: proc() {
+// db_open loads the store, or seeds it on a first run with $SV2_SEED. The
+// app keeps the file locked while it runs, so a write from outside fails
+// rather than being lost when the app next saves; the CLI talks to the app
+// instead (cli.odin), and opened with cli it says false if the app holds it.
+db_open :: proc(cli := false) -> bool {
 	path := db_path()
 	if sqlite3_open(strings.clone_to_cstring(path, context.temp_allocator), &sql) != SQLITE_OK {
 		fmt.eprintln("systemv2: can't open", path)
 		os.exit(1)
 	}
+	if cli {
+		if !exec("BEGIN EXCLUSIVE; COMMIT;", quiet = true) do return false
+	} else {
+		exec("PRAGMA locking_mode=EXCLUSIVE")
+	}
 	exec(SCHEMA)
+	exec("ALTER TABLE notes ADD COLUMN shut INTEGER", quiet = true)
 
-	st := prepare("SELECT name, tint FROM tags ORDER BY id")
-	for sqlite3_step(st) == SQLITE_ROW do append(&db.tags, Tag{col_text(st, 0), Tint(col_int(st, 1))})
-	sqlite3_finalize(st)
-
-	st = prepare(
-		"SELECT id, kind, parent, title, body, done, done_on, day, since, created, updated, ord, today_at, tags, favorite, tint, url, media, files, deleted FROM notes ORDER BY id",
+	st := prepare(
+		"SELECT id, kind, parent, title, body, done, done_on, day, since, created, updated, ord, today_at, tint, deleted, shut FROM notes ORDER BY id",
 	)
 	for sqlite3_step(st) == SQLITE_ROW {
 		nid := int(col_int(st, 0))
@@ -128,13 +140,9 @@ db_open :: proc() {
 			updated  = Day(col_int(st, 10)),
 			order    = f32(sqlite3_column_double(st, 11)),
 			today_at = f32(sqlite3_column_double(st, 12)),
-			tags     = tags_from(col_text(st, 13)),
-			favorite = col_int(st, 14) != 0,
-			tint     = Tint(col_int(st, 15)),
-			url      = col_text(st, 16),
-			media    = col_int(st, 17) != 0,
-			files    = col_text(st, 18),
-			deleted  = col_int(st, 19) != 0,
+			tint     = Tint(col_int(st, 13)),
+			deleted  = col_int(st, 14) != 0,
+			shut     = col_int(st, 15) != 0,
 		}
 	}
 	sqlite3_finalize(st)
@@ -154,27 +162,27 @@ db_open :: proc() {
 		)
 	}
 	sqlite3_finalize(st)
+	if len(db.notes) == 0 do append(&db.notes, Note{deleted = true})
 
-	if len(db.notes) == 0 do seed()
+	// Production starts empty; development names a store to start from.
+	if len(db.notes) == 1 {
+		if sc := os.get_env("SV2_SEED", context.temp_allocator); sc != "" && !seed(sc) {
+			fmt.eprintfln("systemv2: no scenario %q, one of %v", sc, SCENARIOS)
+		}
+	}
+	return true
 }
 
-db_save :: proc() {
-	if !db.dirty do return
+db_save :: proc() -> bool {
+	if !db.dirty do return true
 	db.dirty = false
-	exec("BEGIN; DELETE FROM notes; DELETE FROM logs; DELETE FROM tags;")
-
-	st := prepare("INSERT INTO tags (id, name, tint) VALUES (?, ?, ?)")
-	for t, i in db.tags {
-		bind_int(st, 1, i64(i))
-		bind_text(st, 2, t.name)
-		bind_int(st, 3, i64(t.tint))
-		sqlite3_step(st)
-		sqlite3_reset(st)
+	if !exec("BEGIN; DELETE FROM notes; DELETE FROM logs;") {
+		exec("ROLLBACK;", quiet = true)
+		return false
 	}
-	sqlite3_finalize(st)
 
-	st = prepare(
-		"INSERT INTO notes (id, kind, parent, title, body, done, done_on, day, since, created, updated, ord, today_at, tags, favorite, tint, url, media, files, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	st := prepare(
+		"INSERT INTO notes (id, kind, parent, title, body, done, done_on, day, since, created, updated, ord, today_at, tint, deleted, shut) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 	)
 	for n, i in db.notes {
 		if i == 0 do continue
@@ -191,13 +199,9 @@ db_save :: proc() {
 		bind_int(st, 11, i64(n.updated))
 		sqlite3_bind_double(st, 12, f64(n.order))
 		sqlite3_bind_double(st, 13, f64(n.today_at))
-		bind_text(st, 14, tags_to(n.tags))
-		bind_int(st, 15, i64(n.favorite))
-		bind_int(st, 16, i64(n.tint))
-		bind_text(st, 17, n.url)
-		bind_int(st, 18, i64(n.media))
-		bind_text(st, 19, n.files)
-		bind_int(st, 20, i64(n.deleted))
+		bind_int(st, 14, i64(n.tint))
+		bind_int(st, 15, i64(n.deleted))
+		bind_int(st, 16, i64(n.shut))
 		sqlite3_step(st)
 		sqlite3_reset(st)
 	}
@@ -216,32 +220,9 @@ db_save :: proc() {
 		sqlite3_reset(st)
 	}
 	sqlite3_finalize(st)
-	exec("COMMIT;")
-}
-
-// Tags are kept as "t:3,2", in their order; a plain number is the bit set
-// an earlier version kept.
-tags_to :: proc(t: Tags) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, "t:")
-	for k in 0 ..< int(t.n) {
-		if k > 0 do strings.write_byte(&b, ',')
-		strings.write_int(&b, int(t.ids[k]))
+	if !exec("COMMIT;") {
+		exec("ROLLBACK;", quiet = true)
+		return false
 	}
-	return strings.to_string(b)
-}
-
-tags_from :: proc(s: string) -> Tags {
-	t: Tags
-	if strings.has_prefix(s, "t:") {
-		for part in strings.split(s[2:], ",", context.temp_allocator) {
-			if part == "" do continue
-			i, ok := strconv.parse_int(part)
-			if ok do tags_toggle(&t, i)
-		}
-		return t
-	}
-	bits, _ := strconv.parse_u64(s)
-	for i in transmute(Tag_Set)bits do tags_toggle(&t, i)
-	return t
+	return true
 }
