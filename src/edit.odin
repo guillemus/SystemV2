@@ -37,6 +37,7 @@ Editor :: struct {
 	pending:     string, // text the next focus starts with, for fields opened by typing
 	select_all:  bool, // the next focus selects everything
 	caret_end:   bool, // the next focus puts the caret at the end
+	must_draw:   bool,
 	place_at:    int, // or here, -1 for not
 	place_x:     f32, // or under this x on screen, on its first or last line, -1 for not
 	place_last:  bool,
@@ -135,13 +136,28 @@ edit_begin :: proc() {
 // edit_end drops the focus when the press of this frame landed outside the
 // focused field, or that field wasn't drawn at all.
 edit_end :: proc() {
+	must_draw := ed.must_draw
+	ed.must_draw = false
 	if ed.id == 0 do return
+	if must_draw && !ed.seen {
+		ed.pending = ""
+		blur()
+		return
+	}
 	if plat.pressed && !ed.claimed && !contains(ed.rect, plat.mouse) do blur()
 	else if !ed.seen && ed.pending == "" do blur()
 }
 
 text_of :: proc() -> string {
 	return string(ed.buf[:])
+}
+
+edit_forget :: proc() {
+	for s in ed.undo do delete(s.text)
+	for s in ed.redo do delete(s.text)
+	clear(&ed.undo)
+	clear(&ed.redo)
+	ed.last_kind = 0
 }
 
 sel :: proc() -> (lo, hi: int) {

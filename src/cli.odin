@@ -16,42 +16,158 @@ import sdl "vendor:sdl3"
 // socket next to the database and run on its main thread between frames;
 // otherwise the command opens the store itself. Either way cli_run does it.
 
-CLI_HELP :: `systemv2: read and change your notes from the command line.
+CLI_HELP :: `systemv2: notes, tasks and boards from the command line.
 
-Everything is a note with an id, shown as #12. A REF is an id (#12 or 12) or
-a title; a title matches exactly (any case), else as a unique part of one.
-When several match, nothing happens and the matches are listed. Tasks sit on
-a list on a board, or unfiled when they have no list; tasks hold
-subtasks; pages nest in a tree. Today shows tasks put on it until done, and
-the day's own lines. Add --json to any command for JSON instead of text.
+Usage: systemv2 COMMAND [ARGS] [--json]
 
-  ls                       overview: today, unfiled, boards and lists, pages
-  ls today|unfiled|boards|pages
-  ls REF                   a board's lists and tasks, a list's tasks, a
-                           task's subtasks, a page's pages; --done adds done
-  show REF                 every field, the body, subtasks and log
-  search QUERY             titles, bodies and log lines
+Read
+  ls [today|unfiled|boards|pages|REF] [--done]
+  show REF
+  search QUERY
+  sql QUERY
+Change
+  add task|sub|page|board|list ...
+  log TEXT [--on REF]
+  edit REF [--title T] [--body TEXT] [--append TEXT]
+  done|undone REF...
+  today|untoday REF...
+  mv REF TO
+  rm REF...
 
-  add task TITLE [--list REF] [--today] [--body TEXT]
-                           no --list: unfiled
-  add sub TASK TITLE       a subtask
-  add page TITLE [--in PAGE] [--body TEXT]
+Boards hold lists, lists hold tasks, tasks hold subtasks; a task on no list
+is unfiled. Pages nest in a tree. Today shows the day's lines and the tasks
+put on it until they're done.
+
+REF is an id (12 or #12) or a title: exact (any case), else a unique part.
+--json prints JSON. A TEXT of - reads stdin. Exit 0 ok, 1 error, 2 usage.
+
+systemv2 COMMAND --help for details.
+`
+
+// command_help is the --help of one command.
+@(private = "file")
+command_help :: proc(cmd: string) -> (string, bool) {
+	switch cmd {
+	case "ls":
+		return `Usage: systemv2 ls [WHAT] [--done] [--json]
+
+  ls           counts for today and unfiled, boards and lists, pages
+  ls today     today's lines and tasks, in the order they were written
+  ls unfiled   open tasks on no list
+  ls boards    boards and their lists, with open counts
+  ls pages     the page tree
+  ls REF       a board's lists and tasks, a list's tasks, a task's
+               subtasks, a page's pages
+
+--done  with ls REF, done tasks too
+`, true
+	case "show":
+		return `Usage: systemv2 show REF [--json]
+
+A note's fields, body, subtasks or pages, and log.
+`, true
+	case "search":
+		return `Usage: systemv2 search QUERY [--json]
+
+Notes whose title or body has QUERY (any case), then matching log lines.
+`, true
+	case "sql":
+		return `Usage: systemv2 sql QUERY [--json]
+
+One read-only statement; rows print tab-separated under a header.
+
+  notes(id, kind, parent, title, body, done, done_on, created, updated,
+        deleted, ...)
+  logs(id, note, day, minute, text, deleted, ...)
+
+kind: 0 page, 1 board, 2 list, 3 task. parent 0 is the top. Days count from
+1970-01-01. A log with note 0 is a line on that day's Today. Skip deleted = 1.
+
+  systemv2 sql "select id, title from notes where kind = 3 and done = 0 and deleted = 0"
+`, true
+	case "add":
+		return `Usage: systemv2 add KIND ... [--json]
+
+  add task TITLE [--list LIST] [--today] [--body TEXT]   no --list: unfiled
+  add sub TASK TITLE                                     a subtask
+  add page TITLE [--in PAGE] [--body TEXT]               no --in: top level
   add board TITLE
   add list BOARD TITLE
-  log TEXT [--on TASK]     a line on today, or on a task's log
-  edit REF [--title T] [--body TEXT] [--append TEXT]
-  done REF...  undone REF...
-  today REF...             put tasks on Today;  untoday REF... takes them off
-  mv REF TO                task to a LIST, a TASK (as subtask) or unfiled;
-                           page to a PAGE or root; list to a BOARD
-  rm REF...                delete, with everything under it
-  sql QUERY                read-only SQL on the store: tables notes and
-                           logs. kind 0 page, 1 board, 2 list, 3 task; days
-                           are days since 1970-01-01; skip deleted = 1
 
---body - and --append - read the text from stdin. Exit code 0 is success,
-1 an error (said on stderr), 2 a wrong command.
-`
+Prints the new note's id.
+`, true
+	case "log":
+		return `Usage: systemv2 log TEXT [--on REF] [--json]
+
+A line on Today, or with --on on a task's or page's log.
+`, true
+	case "edit":
+		return `Usage: systemv2 edit REF [--title T] [--body TEXT] [--append TEXT] [--json]
+
+--body replaces the body, --append adds a line to it. TEXT - reads stdin.
+`, true
+	case "done", "undone":
+		return `Usage: systemv2 done REF...
+       systemv2 undone REF...
+
+Ticks tasks, or unticks them.
+`, true
+	case "today", "untoday":
+		return `Usage: systemv2 today REF...
+       systemv2 untoday REF...
+
+Puts tasks on Today, where they stay until done, or takes them off.
+`, true
+	case "mv":
+		return `Usage: systemv2 mv REF TO [--json]
+
+  task  to a LIST, a TASK (as its subtask) or unfiled
+  page  to a PAGE or root
+  list  to a BOARD
+`, true
+	case "rm":
+		return `Usage: systemv2 rm REF...
+
+Deletes notes and everything under them.
+`, true
+	case "seed":
+		return `Usage: systemv2 seed SCENARIO [--force]
+
+Replaces the store at $SV2_DB with sample, empty, stale, big or edge.
+--force allows the real store.
+`, true
+	case "ctl":
+		return `Usage: systemv2 ctl STEP...
+
+Sends script steps (see src/script.odin) to an app run with SV2_CONTROL=1.
+`, true
+	}
+	return "", false
+}
+
+// cli_help answers help, -h and --help, alone or after a command.
+@(private = "file")
+cli_help :: proc(args: []string) -> (text: string, code: int, ok: bool) {
+	topic: string
+	switch args[0] {
+	case "help", "-h", "--help":
+		if len(args) > 1 do topic = args[1]
+	case:
+		asked := false
+		for a in args {
+			if a == "--" do break
+			if a == "-h" || a == "--help" {
+				asked = true
+				break
+			}
+		}
+		if !asked do return
+		topic = args[0]
+	}
+	if topic == "" do return CLI_HELP, 0, true
+	if t, found := command_help(topic); found do return t, 0, true
+	return fmt.tprintf("systemv2: no command %q; see systemv2 --help\n", topic), 2, true
+}
 
 Cli :: struct {
 	out:  strings.Builder,
@@ -73,12 +189,15 @@ BOOL_FLAGS :: []string{"json", "done", "today"}
 // cli_main runs a command given on the command line instead of opening the
 // window. It returns the exit code.
 cli_main :: proc(args: []string) -> int {
+	if text, code, ok := cli_help(args); ok {
+		cli_print(text, code)
+		return code
+	}
 	switch args[0] {
 	case "seed":
 		return cli_seed(args[1:])
-	case "help", "-h", "--help":
-		fmt.print(CLI_HELP)
-		return 0
+	case "ctl":
+		return ctl_main()
 	}
 	input := ""
 	for a in args do if a == "-" {
@@ -147,7 +266,7 @@ cli_run :: proc(args: []string, input: string) -> (string, int) {
 	case "sql":
 		if need(rest, 1, "sql QUERY") do cmd_sql(strings.join(rest, " ", context.temp_allocator))
 	case:
-		usage("no command %q; see systemv2 help", cmd)
+		usage("no command %q; see systemv2 --help", cmd)
 	}
 	return strings.to_string(cli.out), cli.code
 }
@@ -156,7 +275,11 @@ cli_run :: proc(args: []string, input: string) -> (string, int) {
 parse_args :: proc(args: []string) -> bool {
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
-		if !strings.has_prefix(a, "--") || a == "--" {
+		if a == "--" {
+			append(&cli.pos, ..args[i + 1:])
+			break
+		}
+		if !strings.has_prefix(a, "--") {
 			append(&cli.pos, a)
 			continue
 		}
@@ -177,7 +300,7 @@ parse_args :: proc(args: []string) -> bool {
 		} else if slice.contains(BOOL_FLAGS, name) {
 			cli.opts[name] = "yes"
 		} else {
-			usage("no option --%s; see systemv2 help", name)
+			usage("no option --%s; see systemv2 %s--help", name, len(cli.pos) > 0 ? fmt.tprintf("%s ", cli.pos[0]) : "")
 			return false
 		}
 	}
@@ -210,7 +333,9 @@ usage :: proc(format: string, args: ..any) {
 @(private = "file")
 need :: proc(rest: []string, n: int, form: string) -> bool {
 	if len(rest) >= n do return true
-	usage("usage: systemv2 %s", form)
+	cmd := form
+	if sp := strings.index_byte(form, ' '); sp >= 0 do cmd = form[:sp]
+	usage("usage: systemv2 %s; see systemv2 %s --help", form, cmd)
 	return false
 }
 
@@ -745,7 +870,7 @@ cmd_search :: proc(q: string) {
 @(private = "file")
 cmd_add :: proc(rest: []string) {
 	if len(rest) < 2 {
-		usage("usage: systemv2 add task|sub|page|board|list ...")
+		usage("usage: systemv2 add task|sub|page|board|list ...; see systemv2 add --help")
 		return
 	}
 	body, has_body := opt("body")

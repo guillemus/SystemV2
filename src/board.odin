@@ -2,7 +2,6 @@ package systemv2
 
 import "core:fmt"
 import "core:math"
-import "core:slice"
 
 // A board is lists of cards, seen as columns to drag cards between or as
 // one table. Right-click a card or a list's head for what can be done to it.
@@ -33,17 +32,12 @@ board_screen :: proc(r: Rect) {
 	board_head(b, r.x + 24, r.y, r.width - 48)
 }
 
-// list_tasks are a list's cards, open ones in their order, then the done
-// ones, most recent first.
-list_tasks :: proc(l: Note_Id) -> (open, done: []Note_Id) {
+// list_tasks are a list's open cards, in their order. Done ones leave the
+// board and stay in History.
+list_tasks :: proc(l: Note_Id) -> []Note_Id {
 	o := make([dynamic]Note_Id, context.temp_allocator)
-	d := make([dynamic]Note_Id, context.temp_allocator)
-	for t in children(l, .Task) {
-		if note(t).done do append(&d, t)
-		else do append(&o, t)
-	}
-	slice.sort_by(d[:], proc(a, b: Note_Id) -> bool {return note(a).done_on > note(b).done_on})
-	return o[:], d[:]
+	for t in children(l, .Task) do if !note(t).done do append(&o, t)
+	return o[:]
 }
 
 @(private = "file")
@@ -59,8 +53,6 @@ board_head :: proc(b: Note_Id, x, y, w: f32) {
 	f := field(tid, at, cy - 15 * 1.45 / 2, tw, n.title, plain(tst, 1.45, false), {placeholder = "Untitled"})
 	if f.changed do set_text(&n.title, f.text)
 	if f.submitted do blur()
-	at += tw + 10
-	mid_text(at, cy, fmt.tprintf("%d open", open_count(b)), style(.Regular, 13, MUTED), 1.45)
 
 	// The view switch.
 	vr := Rect{x + w - 64, cy - 15, 64, 30}
@@ -349,7 +341,7 @@ add_list :: proc(b: Note_Id) {
 @(private = "file")
 column :: proc(l: Note_Id, x, y, max_h: f32, offscreen: bool) -> f32 {
 	n := note(l)
-	open, done := list_tasks(l)
+	open := list_tasks(l)
 	dragging := app.drag.active
 	hs := make([]f32, len(open), context.temp_allocator)
 	for t, i in open do hs[i] = t == app.drag.card && dragging ? 0 : card_height(t)
@@ -377,10 +369,6 @@ column :: proc(l: Note_Id, x, y, max_h: f32, offscreen: bool) -> f32 {
 	if target >= 0 do h += app.drag.size.y + 8
 	adding := app.adding == l
 	if adding do h += add_card_height() + 8
-	if len(done) > 0 {
-		h += 8 + 11 * 1.45 + 8
-		for t in done do h += card_height(t) + 8
-	}
 	h += 12 + 13 * 1.45 + 8
 	vis := min(h, max_h)
 	if offscreen do return vis
@@ -462,15 +450,6 @@ column :: proc(l: Note_Id, x, y, max_h: f32, offscreen: bool) -> f32 {
 	// What's below the open cards moves as one.
 	cy = at_y(id("col-tail", int(l)), base, cy)
 	if adding do cy += add_card(l, x + 8, cy) + 8
-	if len(done) > 0 {
-		text(x + 14, cy + 8, "DONE", style(.Semibold, 11, FAINT, 0.88), 1.45)
-		cy += 8 + 11 * 1.45 + 8
-		for t in done {
-			ch := card_height(t)
-			if cy + ch >= top && cy <= bottom do card(t, x + 8, cy, true)
-			cy += ch + 8
-		}
-	}
 
 	// Add a card.
 	ast := style(.Regular, 13, FAINT)
@@ -552,9 +531,8 @@ TABLE_ROW :: 38
 table_view :: proc(lists: []Note_Id, area: Rect) {
 	rows := make([dynamic]Row, context.temp_allocator)
 	for l in lists {
-		open, done := list_tasks(l)
+		open := list_tasks(l)
 		for t in open do append(&rows, Row{t, l})
-		for t in done do append(&rows, Row{t, l})
 	}
 	x := area.x + 20
 	w := area.width - 40

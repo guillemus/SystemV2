@@ -17,8 +17,8 @@ with SDL3's GPU API, stored in one SQLite file.
 - **Search** with ⌘K over tasks, notes and days.
 
 Right-click anything (a note, a board, a list, a card, a line) for what can be
-done to it: open, rename, add inside, put on Today, move, delete. A delete
-can be undone from its toast or with ⌘Z.
+done to it: open, rename, add inside, put on Today, move, delete. Every change
+can be undone with ⌘Z and redone with ⇧⌘Z while the app stays open.
 
 ## Run
 
@@ -30,8 +30,12 @@ mise run sqlite     # once: builds the vendored SQLite
 ./build.sh && ./build/systemv2
 ```
 
+`mise run install` puts `SystemV2.app` in `/Applications`, `systemv2` in
+`~/.local/bin` and the agent skill in `~/.agents/skills` and
+`~/.claude/skills`; run it again to update. Quit the app first.
+
 Notes live in `~/Library/Application Support/SystemV2/notes.db`, which starts
-empty (`mise run run`, or `mise run app` for a double-clickable
+empty (`mise run prod`, or `mise run app` for a double-clickable
 `build/SystemV2.app` with its icon). `mise run dev` opens `build/dev.db`
 instead, filled with sample notes; `mise run db stale` (or `empty`, `big`,
 `edge`) refills it with another scenario. `SV2_DB=:memory:` runs on a
@@ -48,8 +52,10 @@ systemv2 add task "call the bank" --today
 systemv2 mv "call the bank" Errands
 systemv2 done 87
 systemv2 sql "select title from notes where kind = 3 and done = 0"
-systemv2 help                    # everything, written for agents
+systemv2 --help                  # commands; systemv2 ls --help for one
 ```
+
+`skills/systemv2` is an agent skill that points agents to the CLI.
 
 While the app is open, commands go to it over a socket next to the database
 (`notes.db.sock`) and show up at once; otherwise they open the store
@@ -62,7 +68,8 @@ else fails instead of getting lost.
 |---|---|
 | ⌘K or / | Search |
 | ⌘N or N | New note |
-| ⌘Z | Undo the last delete (outside a text field) |
+| ⌘Z | Undo: typing in the current field first, then any earlier change |
+| ⇧⌘Z or ⌘Y | Redo |
 | ⌘1 | Today |
 | ⌘← ⌘→ | Back, forward |
 | ⌃⌘F | Leave or enter full screen |
@@ -70,7 +77,12 @@ else fails instead of getting lost.
 
 Today reads as one outline: ↑ ↓ move between rows, Enter splits a row (an
 empty task becomes a plain line), ⌫ at the start of a row moves up and on an
-empty row deletes it, Tab and ⇧Tab indent, ⌘Enter ticks, ⌥⇧↑ ⌥⇧↓ move a row.
+empty row deletes it, Tab and ⇧Tab indent, ⌘Enter ticks, ⌥⇧↑ ⌥⇧↓ move a row,
+⇧Enter opens a task with the caret in its notes.
+
+Drag across rows, press ⇧↑ ⇧↓ at a row's edge, or ⌘A twice to select several.
+Then ⌘C copies them, ⌘X cuts, ⌫ takes them off Today, ⌘Enter ticks them and Esc
+lets go. Tasks that live on a board stay there.
 
 Writing: `[ ]` on Today makes a task, `[[` links a note or task
 anywhere, `**bold**`, `*italic*`, `` `code` ``, `- ` lists, `> ` quotes and

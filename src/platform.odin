@@ -149,13 +149,18 @@ window_icon :: proc() {
 	sdl.DestroySurface(surf)
 }
 
-platform_init :: proc(w, h: i32, hidden: bool) {
+platform_init :: proc(w, h: i32, hidden, maximized: bool) {
 	_ = sdl.SetHint(sdl.HINT_MAC_SCROLL_MOMENTUM, "1")
 	if !sdl.Init({.VIDEO}) do die("SDL_Init")
 
 	plat.hidden = hidden
+	w, h := w, h
+	area: sdl.Rect
+	fill := maximized && !hidden && sdl.GetDisplayUsableBounds(sdl.GetPrimaryDisplay(), &area)
+	if fill do w, h = area.w, area.h
 	plat.window = sdl.CreateWindow("Notes", w, h, {.RESIZABLE, .HIGH_PIXEL_DENSITY, .HIDDEN})
 	if plat.window == nil do die("SDL_CreateWindow")
+	if fill do _ = sdl.SetWindowPosition(plat.window, area.x, area.y)
 	_ = sdl.SetWindowMinimumSize(plat.window, 980, 560)
 	window_icon()
 	window_chrome()

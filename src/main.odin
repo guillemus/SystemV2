@@ -10,10 +10,10 @@ import "core:strings"
 // everything is a note. Drawn immediate mode with SDL3's GPU API.
 
 main :: proc() {
-	if len(os.args) > 1 && os.args[1] == "ctl" do os.exit(ctl_main())
 	if len(os.args) > 1 do os.exit(cli_main(os.args[1:]))
 	w, h: i32 = 1440, 900
-	if s := os.get_env("SV2_SIZE", context.temp_allocator); s != "" {
+	size := os.get_env("SV2_SIZE", context.temp_allocator)
+	if s := size; s != "" {
 		if i := strings.index_byte(s, 'x'); i > 0 {
 			ww, _ := strconv.parse_int(s[:i])
 			hh, _ := strconv.parse_int(s[i + 1:])
@@ -21,7 +21,7 @@ main :: proc() {
 		}
 	}
 	script_init()
-	platform_init(w, h, (script_running() || control_wanted()) && os.get_env("SV2_SHOW", context.temp_allocator) == "")
+	platform_init(w, h, (script_running() || control_wanted()) && os.get_env("SV2_SHOW", context.temp_allocator) == "", size == "")
 	gpu_init()
 	atlas_init()
 	font_init()
@@ -30,6 +30,7 @@ main :: proc() {
 	db.today = current_day()
 	cli_serve_init()
 	db_open()
+	history_init()
 	app.screen = .Today
 	app.day_open[db.today - 1] = true
 	control_init()
@@ -83,6 +84,7 @@ frame :: proc() {
 	draw_begin()
 	if atlas.full do atlas_reset()
 
+	history_begin()
 	global_keys()
 
 	main_rect := Rect{SIDEBAR, TOP, plat.w - SIDEBAR, plat.h - TOP}
@@ -104,6 +106,7 @@ frame :: proc() {
 	draw_toast()
 
 	edit_end()
+	history_commit()
 	ui_end()
 	atlas_flush()
 	platform_show()
@@ -122,8 +125,8 @@ global_keys :: proc() {
 	if key(.Left, {.Cmd}) && ed.id == 0 do go_back()
 	if key(.Right, {.Cmd}) && ed.id == 0 do go_forward()
 	if ed.id == 0 && key(.N) do new_page(0)
-	if ed.id == 0 && key(.Z, {.Cmd}) && len(undo_ids) > 0 do undo_remove()
-	if ed.id == 0 && key(.Escape) {
+	history_keys()
+	if ed.id == 0 && !outline_selecting() && key(.Escape) {
 		if app.search do close_search()
 		else if app.list_menu != 0 do app.list_menu = 0
 		else if app.screen == .Page do go_back()

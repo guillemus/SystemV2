@@ -23,7 +23,7 @@ depends = ["sqlite"]
 run = ["mkdir -p build", "odin build src -out:build/systemv2 -o:speed \"$LINK\""]
 
 # Development runs on build/dev.db, filled with the sample notes the first
-# time; production (`run`) on your real store, which starts empty.
+# time; production (`prod`) on your real store, which starts empty.
 [tasks.build-dev]
 description = "Build unoptimized into build/systemv2-dev"
 depends = ["sqlite"]
@@ -42,7 +42,7 @@ env = { SV2_DB = "build/dev.db" }
 run = "./build/systemv2-dev seed ${usage_scenario:-sample}"
 usage = 'arg "[scenario]" default="sample"'
 
-[tasks.run]
+[tasks.prod]
 description = "Build optimized and open it on your real store"
 depends = ["build"]
 run = "./build/systemv2"
@@ -78,8 +78,8 @@ depends = ["build"]
 run = "SV2_DB=:memory: SV2_SEED=sample SV2_TODAY=2026-11-15 SV2_CONTROL=1 exec ./build/systemv2"
 
 # The icon is drawn in assets/icon.svg; this renders it into the PNG the
-# window uses and the .icns the app bundle uses. QuickLook draws SVG
-# gradients properly, which ImageMagick doesn't.
+# window uses and the .icns the app bundle uses. Headless Chrome keeps the
+# corners transparent; QuickLook fills them white.
 [tasks.icon]
 description = "Render assets/icon.svg into assets/icon.png and assets/icon.icns"
 sources = ["assets/icon.svg"]
@@ -87,7 +87,8 @@ outputs = ["assets/icon.png", "assets/icon.icns"]
 run = """
 set -e
 t=$(mktemp -d)
-qlmanage -t -s 1024 -o "$t" assets/icon.svg >/dev/null
+printf '<html><body style="margin:0;background:transparent"><img src="file://%s/assets/icon.svg" width="1024" height="1024"></body></html>' "$PWD" > "$t/r.html"
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --disable-gpu --hide-scrollbars --allow-file-access-from-files --default-background-color=00000000 --window-size=1024,1024 --screenshot="$t/icon.svg.png" "file://$t/r.html" 2>/dev/null
 mkdir "$t/icon.iconset"
 for s in 16 32 128 256 512; do
   sips -z $s $s "$t/icon.svg.png" --out "$t/icon.iconset/icon_${s}x${s}.png" >/dev/null
@@ -124,4 +125,19 @@ cat > "$a/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 echo "built build/SystemV2.app"
+"""
+
+[tasks.install]
+description = "Install SystemV2.app, systemv2 into ~/.local/bin and the agent skill"
+depends = ["app"]
+run = """
+set -e
+rm -rf /Applications/SystemV2.app
+cp -R build/SystemV2.app /Applications/
+mkdir -p "$HOME/.local/bin"
+ln -sf /Applications/SystemV2.app/Contents/MacOS/systemv2 "$HOME/.local/bin/systemv2"
+mkdir -p "$HOME/.agents/skills" "$HOME/.claude/skills"
+ln -sfn "$PWD/skills/systemv2" "$HOME/.agents/skills/systemv2"
+ln -sfn "$HOME/.agents/skills/systemv2" "$HOME/.claude/skills/systemv2"
+echo "installed /Applications/SystemV2.app, ~/.local/bin/systemv2 and the systemv2 skill"
 """

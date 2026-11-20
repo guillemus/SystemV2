@@ -57,6 +57,7 @@ Row_Kind :: enum u8 {
 Outline :: struct {
 	on:     bool, // Today's rows are being drawn
 	rows:   [dynamic]Id, // this frame's rows, top to bottom
+	items:  [dynamic]Row_Item,
 	blocks: []Block,
 	from:   Id, // a row asking to go to the one above or below
 	dir:    int, // -1 up, 1 down, 0 up to its end
@@ -67,6 +68,34 @@ Outline :: struct {
 ol: Outline
 
 @(private = "file")
+Row_Item :: struct {
+	fid:  Id,
+	kind: Row_Kind,
+	r:    Rect,
+	task: Note_Id,
+	li:   int,
+}
+
+@(private = "file")
+Row_Selection :: struct {
+	on, dragging, all: bool,
+	anchor, head:      Id,
+	step_from:         Id,
+	step:              int,
+}
+
+@(private = "file")
+row_sel: Row_Selection
+
+outline_selecting :: proc() -> bool {
+	return row_sel.on
+}
+
+outline_clear :: proc() {
+	row_sel = {}
+}
+
+@(private = "file")
 today_blocks :: proc(x, y0, w: f32) -> f32 {
 	blocks := make([dynamic]Block, context.temp_allocator)
 	for t in today_tasks() do append(&blocks, Block{task = t, order = note(t).today_at})
@@ -74,7 +103,12 @@ today_blocks :: proc(x, y0, w: f32) -> f32 {
 	slice.stable_sort_by(blocks[:], proc(a, b: Block) -> bool {return a.order < b.order})
 	ol.on = true
 	ol.rows = make([dynamic]Id, context.temp_allocator)
+	ol.items = make([dynamic]Row_Item, context.temp_allocator)
 	ol.blocks = blocks[:]
+	if !app.search && app.renaming == 0 && !row_sel.on && ed.id != 0 && ed.id != id("composer") && ed.pending == "" {
+		lo, hi := sel()
+		if lo == 0 && hi == len(ed.buf) && key(.A, {.Cmd}) do row_sel.all = true
+	}
 	y := y0
 	for b in blocks {
 		if b.task != 0 do y += today_task(b.task, x, y, w, db.today)
@@ -83,18 +117,201 @@ today_blocks :: proc(x, y0, w: f32) -> f32 {
 	y += composer(x, y, w)
 	ol.on = false
 	outline_nav()
+	outline_select()
 	return y
 }
 
 @(private = "file")
-outline_row :: proc(fid: Id) {
-	if ol.on do append(&ol.rows, fid)
+outline_row :: proc(fid: Id, kind: Row_Kind, r: Rect, task: Note_Id = 0, li := -1) {
+	if !ol.on do return
+	append(&ol.rows, fid)
+	if kind != .End do append(&ol.items, Row_Item{fid, kind, r, task, li})
+}
+
+@(private = "file")
+item_index :: proc(fid: Id) -> int {
+	for it, i in ol.items do if it.fid == fid do return i
+	return -1
+}
+
+@(private = "file")
+item_at_y :: proc(y: f32) -> int {
+	at := 0
+	for it, i in ol.items do if it.r.y <= y do at = i
+	return at
+}
+
+@(private = "file")
+selected_items :: proc() -> []Row_Item {
+	a, h := item_index(row_sel.anchor), item_index(row_sel.head)
+	if a < 0 || h < 0 do return nil
+	return ol.items[min(a, h):max(a, h) + 1]
+}
+
+@(private = "file")
+copy_selection :: proc(items: []Row_Item) {
+	b := strings.builder_make(context.temp_allocator)
+	for it, i in items {
+		if i > 0 do strings.write_byte(&b, '\n')
+		switch it.kind {
+		case .Task, .Sub:
+			n := note(it.task)
+			if it.kind == .Sub do strings.write_string(&b, "    ")
+			strings.write_string(&b, n.done ? "- [x] " : "- [ ] ")
+			strings.write_string(&b, n.title)
+		case .Note:
+			strings.write_string(&b, "    - ")
+			strings.write_string(&b, db.logs[it.li].text)
+		case .Day:
+			strings.write_string(&b, db.logs[it.li].text)
+		case .End:
+		}
+	}
+	clipboard_set(strings.to_string(b))
+}
+
+@(private = "file")
+remove_selection :: proc(items: []Row_Item) {
+	kept := false
+	for it in items {
+		switch it.kind {
+		case .Task:
+			if note(it.task).deleted do continue
+			_, l := board_of(it.task)
+			kept = l != 0
+			if kept do take_off_today(it.task)
+			else do drop_note(it.task)
+		case .Sub:
+			if !kept && !note(it.task).deleted do drop_note(it.task)
+		case .Note:
+			if kept do continue
+			db.logs[it.li].deleted = true
+			touch()
+		case .Day:
+			kept = false
+			db.logs[it.li].deleted = true
+			touch()
+		case .End:
+		}
+	}
+	toast(fmt.tprintf("Removed %d row%s from Today. ⌘Z brings them back", len(items), len(items) == 1 ? "" : "s"))
+	outline_clear()
+}
+
+@(private = "file")
+tick_selection :: proc(items: []Row_Item) {
+	all_done := true
+	for it in items do if it.task != 0 && !note(it.task).done do all_done = false
+	for it in items do if it.task != 0 && note(it.task).done == all_done do set_done(it.task, !all_done)
+}
+
+@(private = "file")
+move_selection :: proc(dir: int, extend: bool) {
+	h := item_index(row_sel.head)
+	j := clamp(h + dir, 0, len(ol.items) - 1)
+	if extend {
+		row_sel.head = ol.items[j].fid
+		return
+	}
+	fid := ol.items[j].fid
+	outline_clear()
+	focus_at(fid, -1)
+}
+
+@(private = "file")
+outline_select :: proc() {
+	s := &row_sel
+	if len(ol.items) == 0 {
+		s^ = {}
+		return
+	}
+	if s.all {
+		s^ = {on = true, anchor = ol.items[0].fid, head = ol.items[len(ol.items) - 1].fid}
+		blur()
+	}
+	if s.step != 0 {
+		i := item_index(s.step_from)
+		j := i + s.step
+		s.step = 0
+		if i >= 0 && j >= 0 && j < len(ol.items) {
+			s^ = {on = true, anchor = ol.items[i].fid, head = ol.items[j].fid}
+			blur()
+		}
+	}
+	if !s.on && plat.down && ed.drag && ed.id != 0 && ui.active == ed.id {
+		i := item_index(ed.id)
+		if i >= 0 {
+			r := ol.items[i].r
+			if plat.mouse.y < r.y || plat.mouse.y >= r.y + r.height {
+				j := item_at_y(plat.mouse.y)
+				if j != i {
+					s^ = {on = true, dragging = true, anchor = ed.id, head = ol.items[j].fid}
+					blur()
+				}
+			}
+		}
+	}
+	if !s.on do return
+	if item_index(s.anchor) < 0 || item_index(s.head) < 0 {
+		s^ = {}
+		return
+	}
+	if s.dragging {
+		if plat.down do s.head = ol.items[item_at_y(plat.mouse.y)].fid
+		else do s.dragging = false
+	} else {
+		if plat.pressed {
+			s^ = {}
+			return
+		}
+		items := selected_items()
+		switch {
+		case key(.Escape):
+			s^ = {}
+			return
+		case key(.A, {.Cmd}):
+			s.anchor, s.head = ol.items[0].fid, ol.items[len(ol.items) - 1].fid
+		case key(.C, {.Cmd}):
+			copy_selection(items)
+			toast(fmt.tprintf("Copied %d row%s", len(items), len(items) == 1 ? "" : "s"))
+		case key(.X, {.Cmd}):
+			copy_selection(items)
+			remove_selection(items)
+			return
+		case key(.Backspace), key(.Delete):
+			remove_selection(items)
+			return
+		case key(.Enter, {.Cmd}):
+			tick_selection(items)
+		case key(.Up, {.Shift}):
+			move_selection(-1, true)
+		case key(.Down, {.Shift}):
+			move_selection(1, true)
+		case key(.Up):
+			move_selection(-1, false)
+			return
+		case key(.Down):
+			move_selection(1, false)
+			return
+		}
+	}
+	for it in selected_items() do rrect(it.r, 7, SELECTION)
+}
+
+@(private = "file")
+open_to_write :: proc(nid: Note_Id) {
+	open_note(nid)
+	focus_later(id("page-body", int(nid)))
 }
 
 // outline_go asks to move to the row above or below, once all are drawn.
 @(private = "file")
 outline_go :: proc(fid: Id, f: Field) {
-	if !f.focused || .Shift in plat.mods do return
+	if !f.focused do return
+	if .Shift in plat.mods {
+		if f.up || f.down do row_sel.step_from, row_sel.step = fid, f.up ? -1 : 1
+		return
+	}
 	if f.up do ol.from, ol.dir, ol.x = fid, -1, ed.caret_box.x
 	if f.down do ol.from, ol.dir, ol.x = fid, 1, ed.caret_box.x
 	if f.backspace_start do ol.from, ol.dir = fid, 0
@@ -219,6 +436,10 @@ task_keys :: proc(nid: Note_Id, tid: Id, f: Field) {
 	n := note(nid)
 	if !f.focused do return
 	outline_go(tid, f)
+	if f.focused && key(.Enter, {.Shift}) {
+		open_to_write(nid)
+		return
+	}
 	if f.submitted && .Cmd in plat.mods {
 		set_done(nid, !n.done)
 		return
@@ -282,6 +503,10 @@ sub_keys :: proc(sid: Note_Id, fid: Id, f: Field, ctx: int) {
 	s := note(sid)
 	if !f.focused do return
 	outline_go(fid, f)
+	if f.focused && key(.Enter, {.Shift}) {
+		open_to_write(sid)
+		return
+	}
 	if f.submitted && .Cmd in plat.mods {
 		set_done(sid, !s.done)
 		return
@@ -447,7 +672,7 @@ today_task :: proc(nid: Note_Id, x, y, w: f32, day: Day) -> f32 {
 		f := field(tid, x + 28, cy - 14.5 * 1.5 / 2, w - 28 - ww - ow, n.title, plain(st, 1.5, false), {placeholder = "Task", place_color = FAINT})
 		if f.link != "" do follow_link(f.link)
 		if f.changed do set_text(&n.title, f.text)
-		outline_row(tid)
+		outline_row(tid, .Task, row, nid)
 		task_keys(nid, tid, f)
 	} else {
 		title := fit(n.title == "" ? "Untitled" : n.title, st, w - 28 - ww - ow)
@@ -506,7 +731,7 @@ subtask_row :: proc(sid: Note_Id, x, y, w: f32, ctx: int) -> f32 {
 	if checkbox(id2("subcheck", int(sid), ctx), x + 4, y + h / 2, done) do set_done(sid, !done)
 	if f.changed do set_text(&s.title, f.text)
 	if ol.on && ctx == int(db.today) {
-		outline_row(fid)
+		outline_row(fid, .Sub, {x, y, w, h}, sid)
 		sub_keys(sid, fid, f, ctx)
 		return h
 	}
@@ -534,7 +759,7 @@ note_line :: proc(li: int, x, y, w: f32) -> f32 {
 	f := field(fid, x + 6, y + 3, w - 12, l.text, note_style(), {placeholder = "Line", place_color = FAINT})
 	log_edited(li, f, ol.on)
 	if ol.on {
-		outline_row(fid)
+		outline_row(fid, .Note, {x, y, w, f.height + 6}, 0, li)
 		note_keys(li, fid, f)
 	}
 	return f.height + 6
@@ -553,7 +778,7 @@ log_line :: proc(li: int, x, y, w: f32) -> f32 {
 	right_click(fid, {x, y, w, f.height + 12}, 0, li)
 	log_edited(li, f, ol.on)
 	if ol.on {
-		outline_row(fid)
+		outline_row(fid, .Day, {x - 6, y, w + 12, f.height + 12}, 0, li)
 		day_keys(li, fid, f)
 	}
 	return f.height + 12
@@ -581,7 +806,7 @@ composer :: proc(x, y, w: f32) -> f32 {
 	f := field(fid, x + 2, y + 10, w - 4, app.composer, ds, {placeholder = "Write a line. [ ] makes a task, [[ links a note", place_color = FAINT})
 	if f.link != "" do follow_link(f.link)
 	if f.changed do set_ui(&app.composer, f.text)
-	outline_row(fid)
+	outline_row(fid, .End, {})
 	if ed.link.field != fid do outline_go(fid, f)
 	if f.backspace_empty do ol.from, ol.dir = fid, 0
 	if f.submitted do composer_submit()

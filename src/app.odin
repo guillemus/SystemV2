@@ -126,6 +126,7 @@ set_place :: proc(p: Place) {
 	app.board_x, app.board_x_to = 0, 0
 	app.adding = 0
 	app.menu = {}
+	outline_clear()
 	blur()
 	scroll_reset(id("main"))
 }
