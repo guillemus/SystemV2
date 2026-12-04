@@ -9,4 +9,4 @@ description: Read and change the user's notes, tasks, Today list and boards in S
 - Start with `systemv2 ls` for an overview, or `systemv2 ls today`.
 - Once you know a note's id, use it instead of its title: titles can match several notes.
 - Add `--json` when you need to parse the output.
-- Don't run `seed` or `ctl`; they're for development.
+- Don't run `seed`; it's for development.

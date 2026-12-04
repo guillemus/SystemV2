@@ -1,6 +1,7 @@
 package systemv2
 
 import "core:strings"
+import "libs:dui"
 
 HISTORY_LIMIT :: 1000
 
@@ -86,7 +87,8 @@ same_note :: proc(a, b: Note) -> bool {
 
 @(private = "file")
 spot_now :: proc() -> History_Spot {
-	return {place(), ed.id, ed.pending != "" ? ed.place_at : ed.caret}
+	fid := editing_id()
+	return {place(), fid, fid != 0 ? caret_of(fid) : 0}
 }
 
 @(private = "file")
@@ -165,7 +167,7 @@ history_init :: proc() {
 
 history_begin :: proc() {
 	hist.start = spot_now()
-	if n := len(hist.undo); n > 0 && hist.undo[n - 1].fid != ed.id do hist.undo[n - 1].fid = 0
+	if n := len(hist.undo); n > 0 && hist.undo[n - 1].fid != editing_id() do hist.undo[n - 1].fid = 0
 }
 
 history_commit :: proc() {
@@ -195,8 +197,9 @@ history_commit :: proc() {
 	last: ^History_Entry
 	if n := len(hist.undo); n > 0 do last = &hist.undo[n - 1]
 
-	typing := len(changes) == 1 && text_only(changes[0]) && ed.id != 0 && ed.pending == ""
-	if typing && last != nil && last.fid == ed.id && len(last.changes) == 1 && find_change(last, changes[0]) == 0 {
+	fid := ui.focus
+	typing := len(changes) == 1 && text_only(changes[0]) && fid != 0 && eds.want == 0 && editing_id() == fid
+	if typing && last != nil && last.fid == fid && len(last.changes) == 1 && find_change(last, changes[0]) == 0 {
 		merge_changes(last, changes[:])
 		close_last()
 		return
@@ -221,12 +224,11 @@ history_commit :: proc() {
 	e := History_Entry {
 		a   = hist.start,
 		b   = spot_now(),
-		fid = typing ? ed.id : 0,
+		fid = typing ? fid : 0,
 	}
 	append(&e.changes, ..changes[:])
 	append(&hist.undo, e)
 	clear_entries(&hist.redo)
-	if !typing do edit_forget()
 	if len(hist.undo) > HISTORY_LIMIT {
 		free_entry(hist.undo[0])
 		ordered_remove(&hist.undo, 0)
@@ -280,12 +282,8 @@ history_step :: proc(from, to: ^[dynamic]History_Entry, forward: bool) {
 		app.toast_undo = false
 	}
 	app.fresh = 0
-	app.menu = {}
-	edit_forget()
-	if spot.fid != 0 {
-		focus_at(spot.fid, spot.caret)
-		ed.must_draw = true
-	} else do blur()
+	if spot.fid != 0 do focus_field(spot.fid, spot.caret)
+	else do blur_field()
 }
 
 history_undo :: proc() {
@@ -298,7 +296,8 @@ history_redo :: proc() {
 
 history_keys :: proc() {
 	if app.search do return
-	if !(ed.id != 0 && len(ed.undo) > 0) && key(.Z, {.Cmd}) do history_undo()
-	if ed.id != 0 && len(ed.redo) > 0 do return
-	if key(.Z, {.Cmd, .Shift}) || key(.Y, {.Cmd}) do history_redo()
+	can := dui.edit_commands(ui)
+	if .Undo not_in can && dui.key_pressed(ui, .Z, {.Cmd}) do history_undo()
+	if .Redo in can do return
+	if dui.key_pressed(ui, .Z, {.Cmd, .Shift}) || dui.key_pressed(ui, .Y, {.Cmd}) do history_redo()
 }

@@ -3,6 +3,7 @@ package systemv2
 import "core:fmt"
 import "core:slice"
 import "core:strings"
+import "libs:dui"
 
 // The search palette, ⌘K from anywhere: tasks, notes and days that hold the
 // query, grouped, over a dimmed screen. Enter opens one;
@@ -26,9 +27,8 @@ Hit :: struct {
 
 @(private = "file")
 Palette :: struct {
-	hits:       [dynamic]Hit,
-	groups:     [Hit_Kind]int, // how many hits each group has
-	last_mouse: Vec2,
+	hits:   [dynamic]Hit,
+	groups: [Hit_Kind]int, // how many hits each group has
 }
 
 @(private = "file")
@@ -37,149 +37,170 @@ pal: Palette
 open_search :: proc() {
 	app.search = true
 	app.search_at = 0
-	focus_later(id("search-query"), true)
+	focus_field(id("search-query"), all = true)
 }
 
 close_search :: proc() {
 	app.search = false
-	if focused(id("search-query")) do blur()
+	if focused(id("search-query")) do blur_field()
 }
 
 search_palette :: proc() {
-	target: f32 = app.search ? 1 : 0
-	if script_running() do app.search_t = target
-	ease(&app.search_t, target, 26)
-	if app.search_t <= 0 do return
-	t := app.search_t
-
-	// The scrim takes every press around the palette, and closes it.
-	scrim := Rect{0, 0, plat.w, plat.h}
-	fill(scrim, {0, 0, 0, u8(115 * t)})
-	sid := id("search-scrim")
-	if clicked(sid, scrim, .Default) do close_search()
-
-	area := plat.w - 251 - 252
-	px := f32(int(251 + area / 2 - PALETTE_W / 2 + 0.5))
-	py: f32 = 8 - (1 - t) * 6
-	saved := batch.alpha
-	batch.alpha = t
-	defer batch.alpha = saved
+	t := dui.tween(ui, f32(app.search ? 1 : 0), {duration = 0.12})
+	if t <= 0.001 && !app.search do return
 
 	find_hits(app.query, app.scope)
 	n := len(pal.hits)
 	if n > 0 do app.search_at = clamp(app.search_at, 0, n - 1)
 
-	// Heights first: the box is drawn under its contents.
-	h: f32 = 2 + 46 + 6 + 6 + 38.4
-	for k in Hit_Kind do if pal.groups[k] > 0 do h += group_head_h(k) + f32(pal.groups[k]) * ROW_H
-	if n == 0 do h += 44
-	box := Rect{px, py, PALETTE_W, h}
-	shadow(box, 12, {0, 24}, 60, 0, {0, 0, 0, 153})
-	rrect(box, 12, CARD)
-	stroke(box, 12, 1, LINE)
-	if plat.pressed && contains(box, plat.mouse) do ed.claimed = true
-	block(box)
-
-	// The query, and the scope at its right.
-	cy := py + 1 + 22.5
-	draw_icon(.Search, px + 15, cy - 7.5, 15, 15, MUTED)
-	sx := px + 1 + 678 - 12
-	scopes := [Search_Scope]string{.All = "All", .Tasks = "Tasks", .Notes = "Notes", .Days = "Days"}
-	#reverse for label, sc in scopes {
-		on := sc == app.scope
-		st := on ? style(.Medium, 12, TEXT) : style(.Regular, 12, MUTED)
-		w := measure(label, st) + 18
-		sx -= w
-		r := Rect{sx, cy - 12.7, w, 25.4}
-		cid := id("scope", int(sc))
-		if clicked(cid, r) {
-			app.scope = sc
-			app.search_at = 0
-			ed.claimed = true
+	// The keys a list takes go to it before the query field sees them.
+	if app.search {
+		if dui.key_pressed(ui, .Tab) do app.scope = Search_Scope((int(app.scope) + 1) % len(Search_Scope))
+		if dui.key_pressed(ui, .Tab, {.Shift}) do app.scope = Search_Scope((int(app.scope) + len(Search_Scope) - 1) % len(Search_Scope))
+		if n > 0 {
+			if dui.key_pressed(ui, .Down) || dui.key_pressed(ui, .N, {.Ctrl}) do app.search_at = (app.search_at + 1) % n
+			if dui.key_pressed(ui, .Up) || dui.key_pressed(ui, .P, {.Ctrl}) do app.search_at = (app.search_at + n - 1) % n
 		}
-		if on do rrect(r, 6, RAISED)
-		else if ui.hot == cid do st.color = TEXT
-		mid_text(sx + 9, cy, label, st, 1.45)
-		sx -= 2
 	}
-	qid := id("search-query")
-	qx := px + 40
-	qs := plain(style(.Medium, 15, TEXT), 1.45)
-	f := field(qid, qx, cy - 15 * 1.45 / 2, sx - 10 - qx, app.query, qs, {placeholder = "Search notes, tasks and days", place_color = FAINT})
-	if f.changed {
-		set_ui(&app.query, f.text)
-		app.search_at = 0
-	}
-	fill({px + 1, py + 1 + 45, PALETTE_W - 2, 1}, LINE)
 
-	if key(.Tab) do app.scope = Search_Scope((int(app.scope) + 1) % len(Search_Scope))
-	if key(.Tab, {.Shift}) do app.scope = Search_Scope((int(app.scope) + len(Search_Scope) - 1) % len(Search_Scope))
-	if n > 0 {
-		if key(.Down) || key(.N, {.Ctrl}) do app.search_at = (app.search_at + 1) % n
-		if key(.Up) || key(.P, {.Ctrl}) do app.search_at = (app.search_at + n - 1) % n
+	// The scrim takes every press around the palette, and closes it.
+	scrim := dui.Box {
+		width     = dui.grow(),
+		height    = dui.grow(),
+		fill      = {0, 0, 0, u8(115 * t)},
+		align     = .Center,
+		padding   = {SIDEBAR - 1, 8, SIDEBAR, 0},
+		clickable = true,
+		label     = "Close search",
 	}
-	if f.cancelled {
-		close_search()
-		return
+	dui.layer_begin(
+		ui,
+		id("search"),
+		{anchor = {mode = .Fill}, modal = app.search, closing = !app.search, box = scrim},
+	)
+	defer dui.layer_end(ui)
+	if dui.interact(ui, id("search")).clicked do close_search()
+	panel := dui.Box {
+		width = dui.fixed(PALETTE_W),
+		radius = 12,
+		fill = CARD,
+		border = LINE,
+		border_width = 1,
+		shadow = {color = {0, 0, 0, 153}, offset = {0, 24}, blur = 60},
+		translate = {0, -(1 - t) * 6},
+		opacity = t,
+		block_pointer = true,
+		role = .Dialog,
+		label = "Search",
 	}
-	if f.submitted && n > 0 {
-		open_hit(pal.hits[app.search_at], key(.Enter, {.Cmd}))
-		return
+	if dui.box(ui, panel) do palette_body(n)
+}
+
+@(private = "file")
+palette_body :: proc(n: int) {
+	// The query, and the scope at its right.
+	if dui.row(ui, {width = dui.grow(), height = dui.fixed(46), padding = {15, 0, 12, 0}, gap = 10, align = .Center}) {
+		icon(.Search, 15, MUTED)
+		f := edit_field(
+			id("search-query"),
+			app.query,
+			{size = 15, color = TEXT, w = .Medium, lh = 1.45, placeholder = "Search notes, tasks and days"},
+		)
+		if f.changed {
+			set_ui(&app.query, f.text)
+			app.search_at = 0
+		}
+		if f.cancelled {
+			close_search()
+		} else if (f.submitted || f.cmd_enter) && n > 0 {
+			open_hit(pal.hits[app.search_at], f.cmd_enter)
+		}
+		scopes := [Search_Scope]string {
+			.All   = "All",
+			.Tasks = "Tasks",
+			.Notes = "Notes",
+			.Days  = "Days",
+		}
+		for label, sc in scopes {
+			on := sc == app.scope
+			if dui.box(
+				ui,
+				{
+					height = dui.fixed(25.4),
+					padding = {9, 0, 9, 0},
+					align = .Center,
+					justify = .Center,
+					radius = 6,
+					fill = on ? RAISED : {},
+					clickable = true,
+					cursor = .Pointer,
+					role = .Tab,
+					label = label,
+					key = u64(sc),
+				},
+			) {
+				txt(label, 12, on || dui.here(ui).hovered ? TEXT : MUTED, on ? .Medium : .Regular, 1.45)
+			}
+			if dui.interact(ui, ui.last_id).clicked {
+				app.scope = sc
+				app.search_at = 0
+			}
+		}
 	}
+	dui.leaf(ui, {width = dui.grow(), height = dui.fixed(1), fill = LINE})
 
 	// The hits, by group.
-	mouse_moved := plat.mouse != pal.last_mouse
-	pal.last_mouse = plat.mouse
-	y := py + 1 + 46 + 6
-	x := px + 7
-	if n == 0 {
-		st := style(.Regular, 13, MUTED)
-		msg := app.query == "" ? "Nothing here yet" : fmt.tprintf("Nothing holds “%s”", app.query)
-		mid_text(x + 10, y + 22, msg, st, 1.45)
-		y += 44
-	}
-	at := 0
-	for k in Hit_Kind {
-		if pal.groups[k] == 0 do continue
-		gh := group_head_h(k)
-		text(x + 8, y + gh - 4 - 15.95, group_label(k), style(.Semibold, 11, FAINT, 0.88), 1.45)
-		y += gh
-		for _ in 0 ..< pal.groups[k] {
-			r := Rect{x, y, 666, ROW_H}
-			rid := id("hit", at)
-			if clicked(rid, r) {
-				open_hit(pal.hits[at], .Cmd in plat.mods)
-				return
+	if dui.column(ui, {width = dui.grow(), padding = {7, 6, 7, 6}}) {
+		if n == 0 {
+			msg := app.query == "" ? "Nothing here yet" : fmt.tprintf("Nothing holds “%s”", app.query)
+			if dui.box(ui, {height = dui.fixed(44), padding = {10, 0, 0, 0}, justify = .Center}) do txt(msg, 13, MUTED, lh = 1.45)
+		}
+		at := 0
+		first := true
+		for k in Hit_Kind {
+			if pal.groups[k] == 0 do continue
+			dui.gap(ui, first ? 8 : 12)
+			first = false
+			if dui.box(ui, {padding = {8, 0, 0, 4}}) do txt(group_label(k), 11, FAINT, .Semibold, 1.45)
+			for _ in 0 ..< pal.groups[k] {
+				h := pal.hits[at]
+				active := at == app.search_at
+				if dui.row(
+					ui,
+					{
+						width = dui.grow(),
+						height = dui.fixed(ROW_H),
+						padding = {10, 0, 10, 0},
+						gap = 10,
+						align = .Center,
+						radius = 8,
+						fill = active ? RAISED : {},
+						clickable = true,
+						cursor = .Pointer,
+						role = .Option,
+						label = h.title,
+						key = u64(at),
+					},
+				) {
+					hit_row(h, active)
+				}
+				res := dui.interact(ui, ui.last_id)
+				if res.hovered && dui.pointer_moved(ui) do app.search_at = at
+				if res.clicked do open_hit(h, .Cmd in ui.mods)
+				at += 1
 			}
-			if ui.hot == rid && mouse_moved do app.search_at = at
-			hit_row(pal.hits[at], r, at == app.search_at)
-			y += ROW_H
-			at += 1
 		}
 	}
-	y += 6
 
 	// What the keys do.
-	fill({px + 1, y, PALETTE_W - 2, 1}, LINE)
-	hx := px + 1 + 14
-	hst := style(.Regular, 12, MUTED)
-	for hint in ([]string{"Up / down to move", "Enter to open", "Cmd+Enter adds to today", "Esc to close"}) {
-		hx += mid_text(hx, y + 1 + 10 + 8.7, hint, hst, 1.45) + 14
+	dui.leaf(ui, {width = dui.grow(), height = dui.fixed(1), fill = LINE})
+	if dui.row(ui, {width = dui.grow(), padding = {14, 10, 14, 10}, gap = 14}) {
+		for hint in ([]string{"Up / down to move", "Enter to open", "Cmd+Enter adds to today", "Esc to close"}) do txt(hint, 12, MUTED, lh = 1.45)
 	}
 }
 
 @(private = "file")
 ROW_H :: 12 + 13 * 1.45 + 11.5 * 1.45
-
-@(private = "file")
-group_head_h :: proc(k: Hit_Kind) -> f32 {
-	first := true
-	for g in Hit_Kind {
-		if g == k do break
-		if pal.groups[g] > 0 do first = false
-	}
-	return (first ? 8 : 12) + 11 * 1.45 + 4
-}
 
 @(private = "file")
 group_label :: proc(k: Hit_Kind) -> string {
@@ -205,39 +226,37 @@ group_label :: proc(k: Hit_Kind) -> string {
 }
 
 @(private = "file")
-hit_row :: proc(h: Hit, r: Rect, active: bool) {
-	if active do rrect(r, 8, RAISED)
-	cy := r.y + r.height / 2
-	lx := r.x + 10
+hit_row :: proc(h: Hit, active: bool) {
 	switch h.kind {
 	case .Task:
-		checkbox(0, lx + 0.5, cy, note(h.nid).done, .Search)
+		checkbox(note(h.nid).done, .Search, false)
 	case .Note:
-		draw_icon(note(h.nid).kind == .Board ? .Board : .Note_Lines, lx, cy - 7, 14, 14, MUTED)
+		icon(note(h.nid).kind == .Board ? .Board : .Note_Lines, 14, MUTED)
 	case .Day:
-		draw_icon(.Sun, lx, cy - 7, 14, 14, MUTED)
+		icon(.Sun, 14, MUTED)
 	}
-
-	right := r.x + r.width - 10
-
-	tx := lx + 14 + 10
-	tw := right - tx
-	tst := style(.Regular, 13, TEXT)
-	title := fit(h.title, tst, tw)
-	ty := r.y + 6
-	// In the active row, the part that matches stands out.
-	q := strings.trim_space(app.query)
-	lo := q == "" || !active ? -1 : index_fold(title, q)
-	if lo >= 0 {
-		hst := style(.Semibold, 13, LINK)
-		ax := text(tx, ty, title[:lo], tst, 1.45)
-		ax = text(ax, ty, title[lo:lo + len(q)], hst, 1.45)
-		text(ax, ty, title[lo + len(q):], tst, 1.45)
-	} else {
-		text(tx, ty, title, tst, 1.45)
+	if dui.column(ui, {width = dui.grow()}) {
+		// In the active row, the part that matches stands out.
+		q := strings.trim_space(app.query)
+		lo := q == "" || !active ? -1 : index_fold(h.title, q)
+		base := ts(13, TEXT, .Regular, 1.45)
+		if lo >= 0 {
+			hi := ts(13, LINK, .Semibold, 1.45)
+			spans := []dui.Span {
+				{text = h.title[:lo], style = base},
+				{text = h.title[lo:lo + len(q)], style = hi},
+				{text = h.title[lo + len(q):], style = base},
+			}
+			dui.rich_text(
+				ui,
+				spans,
+				{size = 13, line_height = 13 * 1.45, nowrap = true, ellipsis = true, width = dui.grow()},
+			)
+		} else {
+			txt(h.title, 13, TEXT, lh = 1.45, width = dui.grow())
+		}
+		txt(h.meta, 11.5, MUTED, lh = 1.45, width = dui.grow())
 	}
-	mst := style(.Regular, 11.5, MUTED)
-	text(tx, ty + 13 * 1.45, fit(h.meta, mst, tw), mst, 1.45)
 }
 
 @(private = "file")
@@ -276,7 +295,8 @@ find_hits :: proc(query: string, scope: Search_Scope) {
 	clear(&pal.hits)
 	pal.groups = {}
 	q := strings.trim_space(query)
-	limit := scope == .All ? [Hit_Kind]int{.Task = 5, .Note = 4, .Day = 3} : [Hit_Kind]int{.Task = 12, .Note = 12, .Day = 12}
+	limit :=
+		scope == .All ? [Hit_Kind]int{.Task = 5, .Note = 4, .Day = 3} : [Hit_Kind]int{.Task = 12, .Note = 12, .Day = 12}
 	if scope == .All || scope == .Tasks do find_tasks(q, limit[.Task])
 	if scope == .All || scope == .Notes do find_notes(q, limit[.Note])
 	if scope == .All || scope == .Days do find_days(q, limit[.Day])
@@ -397,7 +417,14 @@ find_notes :: proc(q: string, limit: int) {
 		case:
 			if ex := first_sentence(n.body); ex != "" do append(&parts, ex)
 		}
-		add_hit({kind = .Note, nid = r.nid, title = title_of(r.nid), meta = strings.join(parts[:], " · ", context.temp_allocator)})
+		add_hit(
+			{
+				kind = .Note,
+				nid = r.nid,
+				title = title_of(r.nid),
+				meta = strings.join(parts[:], " · ", context.temp_allocator),
+			},
+		)
 	}
 }
 

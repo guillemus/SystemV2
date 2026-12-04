@@ -1,705 +1,66 @@
 package systemv2
 
-import "core:math"
 import "core:strings"
-import "core:unicode"
-import "core:unicode/utf8"
+import "libs:dui"
 
-// Text editing. One field has the keyboard at a time; it keeps its text here
-// while focused and hands every change back to whoever drew it, so the
-// model always holds what's on screen. A field is drawn from a doc layout, so
-// the text a person edits wraps and looks exactly like the text they read.
+// Text editing. Every editable text is a dui text area. A rich one (lines
+// of the day, page bodies) shows its marks styled while nobody edits it,
+// and its plain source while focused. A key hook hands the keys an outline
+// cares about (arrows at the edges, Tab, Enter, Backspace at the start) to
+// whoever drew the field, instead of the field acting on them.
 
-Snapshot :: struct {
-	text:   string,
-	caret:  int,
-	anchor: int,
+Rich :: enum u8 {
+	None,
+	Line, // **bold**, *italic*, `code`, [[links]]
+	Page, // and also # headings, - bullets and > quotes
 }
 
-Editor :: struct {
-	id:          Id,
-	buf:         [dynamic]u8,
-	caret:       int,
-	anchor:      int,
-	want_x:      f32, // the x Up and Down aim for, -1 for none
-	undo:        [dynamic]Snapshot,
-	redo:        [dynamic]Snapshot,
-	last_kind:   int, // 1 typing, 2 deleting, 3 anything else
-	last_at:     f64,
-	typed_at:    f64, // the caret shows solid for a moment after this
-	drag:        bool,
-	grain:       int, // a drag extends by 0 characters, 1 words, 2 paragraphs
-	grain_lo:    int,
-	grain_hi:    int,
-	scroll_x:    f32,
-	claimed:     bool, // a field took this frame's press
-	seen:        bool, // the focused field was drawn this frame
-	pending:     string, // text the next focus starts with, for fields opened by typing
-	select_all:  bool, // the next focus selects everything
-	caret_end:   bool, // the next focus puts the caret at the end
-	must_draw:   bool,
-	place_at:    int, // or here, -1 for not
-	place_x:     f32, // or under this x on screen, on its first or last line, -1 for not
-	place_last:  bool,
-	rect:        Rect,
-	caret_box:   Rect, // where the caret is on screen
-	link:        Link_Suggest,
-	follow:      Id, // the scroll region to bring the caret into view, this frame
-}
-
-ed := Editor{place_at = -1, place_x = -1}
-
-Field_Opts :: struct {
+Ed_Look :: struct {
+	size:        f32,
+	color:       Color,
+	w:           W,
+	lh:          f32,
 	placeholder: string,
 	place_color: Color,
+	rich:        Rich,
 	multiline:   bool, // Enter makes a new line instead of submitting
-	caret_color: Color,
-	min_h:       f32,
-	no_click:    bool, // a press doesn't focus it; the caller focuses it
+	nav:         bool, // an outline row: arrows, Tab and Backspace go to the caller
+	strike:      bool,
+	width:       dui.Size,
+	key:         u64,
 }
 
-Field :: struct {
-	text:      string,
-	changed:   bool,
-	submitted: bool, // Enter in a one-line field
-	cancelled: bool, // Escape
-	focused:   bool,
-	height:    f32,
-	doc:       Doc,
-	caret_y:   f32, // the caret's line, from the field's top
-	backspace_empty: bool, // Backspace in an empty field
-	backspace_start: bool, // Backspace with the caret at the start of a field with text
-	up, down:  bool, // arrows past the first or last line
-	link:      string, // a link was clicked, to this title
-}
-
-SELECTION :: Color{139, 124, 246, 82}
-
-focus :: proc(fid: Id, text: string = "") {
-	if ed.id == fid do return
-	ed.id = fid
-	clear(&ed.buf)
-	append(&ed.buf, text)
-	ed.caret = len(ed.buf)
-	ed.anchor = ed.caret
-	ed.want_x = -1
-	clear(&ed.undo)
-	clear(&ed.redo)
-	ed.last_kind = 0
-	ed.typed_at = ui.t
-	ed.scroll_x = 0
-	ed.drag = false
-}
-
-// focus_later focuses fid as it's next drawn, with the caret at the end or
-// everything selected.
-focus_later :: proc(fid: Id, select_all := false) {
-	ed.id = fid
-	ed.pending = "\x00"
-	ed.select_all = select_all
-	ed.caret_end = !select_all
-	ed.place_at = -1
-	ed.place_x = -1
-}
-
-// focus_at focuses fid as it's next drawn with the caret at byte at, or at
-// the end for -1.
-focus_at :: proc(fid: Id, at: int) {
-	focus_later(fid)
-	ed.place_at = at
-	ed.place_x = -1
-}
-
-// focus_x focuses fid as it's next drawn with the caret under screen x, on
-// its first line, or its last for coming up from below.
-focus_x :: proc(fid: Id, x: f32, last: bool) {
-	focus_later(fid)
-	ed.place_at = -1
-	ed.place_x = x
-	ed.place_last = last
-}
-
-blur :: proc() {
-	ed.id = 0
-	ed.drag = false
-}
-
-focused :: proc(fid: Id) -> bool {
-	return ed.id == fid && fid != 0
-}
-
-edit_begin :: proc() {
-	ed.claimed = false
-	ed.seen = false
-}
-
-// edit_end drops the focus when the press of this frame landed outside the
-// focused field, or that field wasn't drawn at all.
-edit_end :: proc() {
-	must_draw := ed.must_draw
-	ed.must_draw = false
-	if ed.id == 0 do return
-	if must_draw && !ed.seen {
-		ed.pending = ""
-		blur()
-		return
-	}
-	if plat.pressed && !ed.claimed && !contains(ed.rect, plat.mouse) do blur()
-	else if !ed.seen && ed.pending == "" do blur()
-}
-
-text_of :: proc() -> string {
-	return string(ed.buf[:])
-}
-
-edit_forget :: proc() {
-	for s in ed.undo do delete(s.text)
-	for s in ed.redo do delete(s.text)
-	clear(&ed.undo)
-	clear(&ed.redo)
-	ed.last_kind = 0
-}
-
-sel :: proc() -> (lo, hi: int) {
-	return min(ed.caret, ed.anchor), max(ed.caret, ed.anchor)
+Ed :: struct {
+	id:                     Id,
+	text:                   string,
+	changed:                bool,
+	submitted:              bool, // Enter, on a field that isn't multiline
+	cancelled:              bool, // Escape
+	focused:                bool,
+	up, down:               bool, // arrows past the first or last line
+	shift_up, shift_down:   bool,
+	alt_up, alt_down:       bool, // Alt-Shift and an arrow
+	tab, shift_tab:         bool,
+	shift_enter, cmd_enter: bool,
+	backspace_empty:        bool,
+	backspace_start:        bool, // with the caret at the start of a field with text
+	link:                   string, // a link was clicked, to this title
+	rect:                   Rect,
 }
 
 @(private = "file")
-snapshot :: proc(kind: int) {
-	fresh := kind != ed.last_kind || ui.t - ed.last_at > 1 || kind == 3
-	ed.last_kind = kind
-	ed.last_at = ui.t
-	if !fresh do return
-	append(&ed.undo, Snapshot{strings.clone(text_of()), ed.caret, ed.anchor})
-	if len(ed.undo) > 300 {
-		delete(ed.undo[0].text)
-		ordered_remove(&ed.undo, 0)
-	}
-	for s in ed.redo do delete(s.text)
-	clear(&ed.redo)
+Field_Buf :: struct {
+	b:     strings.Builder,
+	frame: u64,
 }
 
 @(private = "file")
-restore :: proc(from, to: ^[dynamic]Snapshot) {
-	if len(from) == 0 do return
-	s := pop(from)
-	append(to, Snapshot{strings.clone(text_of()), ed.caret, ed.anchor})
-	clear(&ed.buf)
-	append(&ed.buf, s.text)
-	ed.caret, ed.anchor = s.caret, s.anchor
-	delete(s.text)
-	ed.last_kind = 0
+Hook :: struct {
+	fid:  Id,
+	look: Ed_Look,
+	out:  ^Ed,
+	b:    ^strings.Builder,
 }
-
-// replace puts s where the selection is.
-@(private = "file")
-replace :: proc(s: string, kind: int) {
-	lo, hi := sel()
-	snapshot(lo < hi ? 3 : kind)
-	remove_range(&ed.buf, lo, hi)
-	inject_at(&ed.buf, lo, s)
-	ed.caret = lo + len(s)
-	ed.anchor = ed.caret
-	ed.want_x = -1
-	ed.typed_at = ui.t
-}
-
-@(private = "file")
-delete_range :: proc(lo, hi: int) {
-	if lo >= hi do return
-	snapshot(2)
-	remove_range(&ed.buf, lo, hi)
-	ed.caret, ed.anchor = lo, lo
-	ed.want_x = -1
-	ed.typed_at = ui.t
-}
-
-@(private = "file")
-prev_rune :: proc(s: string, at: int) -> int {
-	if at <= 0 do return 0
-	_, n := utf8.decode_last_rune_in_string(s[:at])
-	return at - n
-}
-
-@(private = "file")
-next_rune :: proc(s: string, at: int) -> int {
-	if at >= len(s) do return len(s)
-	_, n := utf8.decode_rune_in_string(s[at:])
-	return at + n
-}
-
-@(private = "file")
-is_word :: proc(s: string, at: int) -> bool {
-	if at < 0 || at >= len(s) do return false
-	r, _ := utf8.decode_rune_in_string(s[at:])
-	if r == '\'' || r == '’' {
-		// An apostrophe between letters is part of the word, as in don't.
-		p := prev_rune(s, at)
-		n := next_rune(s, at)
-		return p < at && n < len(s) && is_word(s, p) && is_word(s, n)
-	}
-	return unicode.is_letter(r) || unicode.is_digit(r) || r == '_'
-}
-
-// word_left and word_right move as Option-arrows do on a Mac: over any
-// spaces and punctuation, then over the word.
-word_left :: proc(s: string, at: int) -> int {
-	i := at
-	for i > 0 && !is_word(s, prev_rune(s, i)) do i = prev_rune(s, i)
-	for i > 0 && is_word(s, prev_rune(s, i)) do i = prev_rune(s, i)
-	return i
-}
-
-word_right :: proc(s: string, at: int) -> int {
-	i := at
-	for i < len(s) && !is_word(s, i) do i = next_rune(s, i)
-	for i < len(s) && is_word(s, i) do i = next_rune(s, i)
-	return i
-}
-
-// word_range is the word at, or the run of spaces or the one character.
-word_range :: proc(s: string, at: int) -> (lo, hi: int) {
-	if len(s) == 0 do return 0, 0
-	i := min(at, len(s) - 1)
-	if s[i] == '\n' && i > 0 do i = prev_rune(s, i)
-	if is_word(s, i) {
-		lo, hi = i, i
-		for lo > 0 && is_word(s, prev_rune(s, lo)) do lo = prev_rune(s, lo)
-		for hi < len(s) && is_word(s, hi) do hi = next_rune(s, hi)
-		return
-	}
-	if s[i] == ' ' {
-		lo, hi = i, i
-		for lo > 0 && s[lo - 1] == ' ' do lo -= 1
-		for hi < len(s) && s[hi] == ' ' do hi += 1
-		return
-	}
-	return i, next_rune(s, i)
-}
-
-para_range :: proc(s: string, at: int) -> (lo, hi: int) {
-	lo, hi = at, at
-	for lo > 0 && s[lo - 1] != '\n' do lo -= 1
-	for hi < len(s) && s[hi] != '\n' do hi += 1
-	return
-}
-
-@(private = "file")
-move :: proc(to: int, extend: bool) {
-	ed.caret = clamp(to, 0, len(ed.buf))
-	if !extend do ed.anchor = ed.caret
-	ed.typed_at = ui.t
-}
-
-// edit_keys applies this frame's typing and editing keys to the focused
-// field. Arrows up and down across lines need the layout, so they're left
-// for the field.
-@(private = "file")
-edit_keys :: proc(f: ^Field, opts: Field_Opts, rich: bool) {
-	s := text_of()
-	for &e in plat.events {
-		if e.used do continue
-		if e.kind == .Text {
-			if .Cmd in plat.mods do continue
-			t := e.text
-			if !opts.multiline do t, _ = strings.replace_all(t, "\n", " ", context.temp_allocator)
-			// Undo takes back a word at a time: a space after a word starts a new step.
-			if t == " " && ed.caret > 0 && is_word(s, prev_rune(s, ed.caret)) do ed.last_kind = 0
-			replace(t, 1)
-			// Typing "- " or "> " at a line's start is enough to make it a list
-			// or a quote; nothing to do, the layout reads it from the text.
-			e.used = true
-			s = text_of()
-			continue
-		}
-		m := e.mods & {.Shift, .Cmd, .Alt, .Ctrl}
-		// The Control keys every Mac text field knows, from Emacs.
-		if m - {.Shift} == {.Ctrl} {
-			#partial switch e.key {
-			case .F:
-				e.key = .Right
-			case .B:
-				e.key = .Left
-			case .N:
-				e.key = .Down
-			case .P:
-				e.key = .Up
-			case .H:
-				e.key = .Backspace
-			case .D:
-				e.key = .Delete
-			}
-			#partial switch e.key {
-			case .Right, .Left, .Down, .Up, .Backspace, .Delete:
-				e.mods -= {.Ctrl}
-				m -= {.Ctrl}
-			}
-		}
-		shift := .Shift in m
-		lo, hi := sel()
-		handled := true
-		switch e.key {
-		case .Left:
-			if .Cmd in m {
-				handled = false // the field knows where the visual line starts
-			} else if !shift && lo < hi {
-				move(lo, false)
-			} else if .Alt in m {
-				move(word_left(s, ed.caret), shift)
-			} else {
-				move(prev_rune(s, ed.caret), shift)
-			}
-			ed.want_x = -1
-		case .Right:
-			if .Cmd in m {
-				handled = false
-			} else if !shift && lo < hi {
-				move(hi, false)
-			} else if .Alt in m {
-				move(word_right(s, ed.caret), shift)
-			} else {
-				move(next_rune(s, ed.caret), shift)
-			}
-			ed.want_x = -1
-		case .Home:
-			move(0, shift)
-		case .End:
-			move(len(s), shift)
-		case .Backspace:
-			if lo < hi {
-				delete_range(lo, hi)
-			} else if len(s) == 0 {
-				f.backspace_empty = true
-			} else if ed.caret == 0 {
-				f.backspace_start = true
-			} else if .Cmd in m {
-				pl, _ := para_range(s, ed.caret)
-				delete_range(pl == ed.caret ? prev_rune(s, pl) : pl, ed.caret)
-			} else if .Alt in m {
-				delete_range(word_left(s, ed.caret), ed.caret)
-			} else if rich {
-				// Backspace right after "- " undoes the list item first.
-				pl, _ := para_range(s, ed.caret)
-				kind, pre, _ := para_kind(s[pl:])
-				if kind != .Text && ed.caret == pl + pre {
-					delete_range(pl, pl + pre)
-				} else {
-					delete_range(prev_rune(s, ed.caret), ed.caret)
-				}
-			} else {
-				delete_range(prev_rune(s, ed.caret), ed.caret)
-			}
-		case .Delete:
-			if lo < hi do delete_range(lo, hi)
-			else if .Alt in m do delete_range(ed.caret, word_right(s, ed.caret))
-			else if .Cmd in m {
-				_, ph := para_range(s, ed.caret)
-				delete_range(ed.caret, ph == ed.caret ? next_rune(s, ph) : ph)
-			} else do delete_range(ed.caret, next_rune(s, ed.caret))
-		case .Enter:
-			if !opts.multiline || .Cmd in m {
-				if m == {} || .Cmd in m {
-					f.submitted = true
-					if .Cmd in m do handled = false
-				} else do handled = false
-			} else if shift {
-				replace("\n", 3)
-			} else {
-				// A new line keeps the list going; on an empty item it ends it.
-				pl, _ := para_range(s, ed.caret)
-				kind, pre, _ := para_kind(s[pl:])
-				_, ph := para_range(s, ed.caret)
-				if rich && kind == .Bullet && ph == pl + pre && lo == hi {
-					delete_range(pl, ph)
-				} else if rich && (kind == .Bullet || kind == .Quote) {
-					replace(strings.concatenate({"\n", s[pl:pl + pre]}, context.temp_allocator), 3)
-				} else {
-					replace("\n", 3)
-				}
-			}
-		case .Escape:
-			f.cancelled = true
-		case .Tab:
-			handled = false
-		case .A:
-			if .Cmd in m {
-				ed.anchor, ed.caret = 0, len(s)
-			} else if .Ctrl in m {
-				pl, _ := para_range(s, ed.caret)
-				move(pl, shift)
-				ed.want_x = -1
-			} else do handled = false
-		case .E:
-			if .Ctrl in m {
-				_, ph := para_range(s, ed.caret)
-				move(ph, shift)
-				ed.want_x = -1
-			} else do handled = false
-		case .K:
-			if .Ctrl in m {
-				// Kill to the paragraph's end, or the line break when already there.
-				_, ph := para_range(s, ed.caret)
-				end := ph == ed.caret ? next_rune(s, ph) : ph
-				if end > ed.caret do clipboard_set(s[ed.caret:end])
-				delete_range(ed.caret, end)
-			} else do handled = false
-		case .C, .X:
-			if .Cmd in m {
-				if lo < hi do clipboard_set(s[lo:hi])
-				if e.key == .X do delete_range(lo, hi)
-			} else do handled = false
-		case .V:
-			if .Cmd in m {
-				t := clipboard_get()
-				t, _ = strings.replace_all(t, "\r", "", context.temp_allocator)
-				if !opts.multiline do t, _ = strings.replace_all(t, "\n", " ", context.temp_allocator)
-				replace(t, 3)
-			} else do handled = false
-		case .Z:
-			if .Cmd in m {
-				if shift do restore(&ed.redo, &ed.undo)
-				else do restore(&ed.undo, &ed.redo)
-				ed.typed_at = ui.t
-			} else do handled = false
-		case .Y:
-			if .Cmd in m do restore(&ed.redo, &ed.undo)
-			else do handled = false
-		case .B, .I:
-			if .Cmd in m && rich {
-				wrap_marks(s, e.key == .B ? "**" : "*")
-			} else do handled = false
-		case .Up, .Down, .Page_Up, .Page_Down, .None, .Space, .N, .P, .F, .H, .D, .Slash, .Num1, .Num2, .Num3:
-			handled = false
-		}
-		if handled do e.used = true
-		s = text_of()
-		if f.submitted || f.cancelled do break
-	}
-}
-
-// field draws an editable text at x, y, w wide, from text, and edits it when
-// focused. A press on it focuses it; the caller writes changed text back.
-field :: proc(fid: Id, x, y, w: f32, text: string, ds: Doc_Style, opts: Field_Opts = {}) -> Field {
-	f := Field{text = text}
-	is_focused := focused(fid)
-	if is_focused && ed.pending != "" {
-		clear(&ed.buf)
-		append(&ed.buf, text)
-		ed.caret = len(ed.buf)
-		if ed.place_at >= 0 do ed.caret = min(ed.place_at, len(ed.buf))
-		ed.place_at = -1
-		ed.anchor = ed.select_all ? 0 : ed.caret
-		ed.pending = ""
-		ed.want_x = -1
-		clear(&ed.undo)
-		clear(&ed.redo)
-		ed.typed_at = ui.t
-	}
-
-	rich := ds.rich
-	if is_focused {
-		ed.seen = true
-		if ed.link.field == fid do link_keys()
-		edit_keys(&f, opts, rich)
-		f.text = text_of()
-		f.changed = f.text != text
-	}
-
-	// The input method's composition shows at the caret, underlined.
-	shown := f.text
-	ime_at, ime_len := -1, 0
-	if is_focused && plat.ime != "" {
-		lo, hi := sel()
-		shown = strings.concatenate({f.text[:lo], plat.ime, f.text[hi:]}, context.temp_allocator)
-		ime_at, ime_len = lo, len(plat.ime)
-	}
-
-	reveal := [2]int{-1, -1}
-	if is_focused do reveal = {min(ed.caret, ed.anchor), max(ed.caret, ed.anchor)}
-	d := layout(shown, ds, ds.wrap ? w : 1e9, reveal)
-	h := max(d.height, opts.min_h)
-	f.height = h
-	if is_focused && ed.place_x >= 0 && len(d.lines) > 0 {
-		ed.caret = hit_line(&d, ed.place_last ? len(d.lines) - 1 : 0, ed.place_x - x)
-		ed.anchor = ed.caret
-		ed.want_x = ed.place_x - x
-		ed.place_x = -1
-	}
-
-	r := Rect{x, y, w, h}
-	if is_focused do ed.rect = r
-
-	// One-line fields scroll sideways to keep the caret in view.
-	ox: f32 = 0
-	if !ds.wrap && is_focused {
-		cx, _ := caret_at(&d, ed.caret)
-		if cx - ed.scroll_x > w - 2 do ed.scroll_x = cx - w + 2
-		if cx - ed.scroll_x < 0 do ed.scroll_x = cx
-		ed.scroll_x = clamp(ed.scroll_x, 0, max(d.widest - w + 2, 0))
-		ox = -ed.scroll_x
-	}
-
-	// Mouse: click to place, drag to select, double for words, triple for
-	// paragraphs, shift-click to extend.
-	h_on := hover(fid, r)
-	on_link := false
-	if h_on {
-		lt, ok := link_at(&d, plat.mouse - {x + ox, y})
-		on_link = ok && (!is_focused || .Cmd in plat.mods)
-		ui.cursor = on_link ? .Pointer : .Text
-		if on_link && plat.pressed {
-			f.link = lt
-			ed.claimed = true
-		}
-	}
-	if h_on && plat.pressed && !opts.no_click && !on_link {
-		ed.claimed = true
-		if !is_focused {
-			focus(fid, text)
-			is_focused = true
-			ed.seen = true
-			ed.rect = r
-			f.text = text
-			d = layout(text, ds, ds.wrap ? w : 1e9, {-1, -1})
-		}
-		ui.active = fid
-		at := hit(&d, plat.mouse - {x + ox, y})
-		s := text_of()
-		ed.grain = clamp(plat.clicks - 1, 0, 2)
-		switch ed.grain {
-		case 0:
-			if .Shift in plat.mods {
-				ed.caret = at
-			} else {
-				ed.caret, ed.anchor = at, at
-			}
-			ed.grain_lo, ed.grain_hi = ed.anchor, ed.anchor
-		case 1:
-			ed.grain_lo, ed.grain_hi = word_range(s, at)
-			ed.anchor, ed.caret = ed.grain_lo, ed.grain_hi
-		case 2:
-			ed.grain_lo, ed.grain_hi = para_range(s, at)
-			ed.anchor, ed.caret = ed.grain_lo, ed.grain_hi
-		}
-		ed.drag = true
-		ed.want_x = -1
-		ed.typed_at = ui.t
-	}
-	if is_focused && ed.drag && plat.down && ui.active == fid {
-		at := hit(&d, plat.mouse - {x + ox, y})
-		s := text_of()
-		lo, hi := at, at
-		if ed.grain == 1 do lo, hi = word_range(s, at)
-		if ed.grain == 2 do lo, hi = para_range(s, at)
-		if at < ed.grain_lo {
-			ed.anchor, ed.caret = ed.grain_hi, lo
-		} else {
-			ed.anchor, ed.caret = ed.grain_lo, max(hi, ed.grain_hi)
-		}
-		ui.cursor = .Text
-	}
-	if !plat.down do ed.drag = false
-
-	if is_focused {
-		// Keys that need the layout: up and down by visual line, Cmd-arrows
-		// to the line's ends.
-		_, cl := caret_at(&d, ed.caret)
-		for &e in plat.events {
-			if e.used || e.kind != .Key do continue
-			m := e.mods & {.Shift, .Cmd, .Alt, .Ctrl}
-			shift := .Shift in m
-			#partial switch e.key {
-			case .Up, .Down:
-				if .Cmd in m {
-					move(e.key == .Up ? 0 : len(ed.buf), shift)
-					e.used = true
-					continue
-				}
-				if cl < 0 do continue
-				target := cl + (e.key == .Up ? -1 : 1)
-				if target < 0 || target >= len(d.lines) {
-					if e.key == .Up do f.up = true
-					else do f.down = true
-					// A doc of its own has nowhere else to go: the caret goes to its start or end.
-					if opts.multiline {
-						move(e.key == .Up ? 0 : len(ed.buf), shift)
-						e.used = true
-					}
-					continue
-				}
-				if ed.want_x < 0 do ed.want_x, _ = caret_at(&d, ed.caret)
-				move(hit_line(&d, target, ed.want_x), shift)
-				_, cl = caret_at(&d, ed.caret)
-				e.used = true
-			case .Left, .Right:
-				if .Cmd not_in m || cl < 0 do continue
-				lo, hi := line_span(&d, cl)
-				move(e.key == .Left ? lo : hi, shift)
-				e.used = true
-			}
-		}
-	}
-
-	if is_focused do clip_push({x - 2, y - 4, w + 6, h + 8})
-	defer if is_focused do clip_pop()
-
-	// Selection under the text.
-	if is_focused {
-		lo, hi := sel()
-		if lo < hi do draw_selection(&d, x + ox, y, lo, hi)
-	}
-
-	if len(shown) == 0 && opts.placeholder != "" {
-		pst := ds.base
-		pst.color = opts.place_color.a > 0 ? opts.place_color : with_alpha(ds.base.color, 0.4)
-		pd := layout(opts.placeholder, Doc_Style{base = pst, lh = ds.lh, wrap = ds.wrap}, w)
-		doc_draw(&pd, x, y)
-		f.height = max(f.height, pd.height)
-	} else {
-		doc_draw(&d, x + ox, y)
-	}
-
-	if ime_at >= 0 {
-		x0, l0 := caret_at(&d, ime_at)
-		x1, _ := caret_at(&d, ime_at + ime_len)
-		if l0 >= 0 {
-			ln := d.lines[l0]
-			fill({x + ox + x0, snap(y + ln.base + 2), x1 - x0, 1}, ds.base.color)
-		}
-	}
-
-	if is_focused {
-		cx, cl := caret_at(&d, ime_at >= 0 ? ime_at + plat.ime_caret : ed.caret)
-		if cl >= 0 {
-			ln := d.lines[cl]
-			f.caret_y = ln.y
-			ed.caret_box = {x + ox + cx, y + ln.y, 2, ln.h}
-			if ed.typed_at == ui.t && !ed.drag && !plat.pressed && len(ui.scroll_stack) > 0 do ed.follow = ui.scroll_stack[len(ui.scroll_stack) - 1]
-			set_text_area({x + ox + cx, y + ln.y, 2, ln.h}, x + ox + cx)
-			lo, hi := sel()
-			// Solid while typing, then blinking: half a second on, half off.
-			since := ui.t - ed.typed_at
-			on := lo == hi && (since < 0.5 || math.mod(since - 0.5, 1.0) < 0.5)
-			if lo == hi do wake_in(since < 0.5 ? 0.5 - since + 0.001 : 0.5 - math.mod(since - 0.5, 0.5) + 0.001)
-			if on && !script_running() || (lo == hi && script_running()) {
-				size := ds.base.size
-				if d.lines[cl].para < len(d.paras) && d.paras[d.lines[cl].para].kind == .Heading do size = ds.heading.size
-				top := y + ln.base - size * 0.92
-				cc := opts.caret_color.a > 0 ? opts.caret_color : ds.base.color
-				fill({snap(x + ox + cx), snap(top), 1.5, snap(size * 1.18)}, cc)
-			}
-		}
-	}
-
-	if is_focused && rich do link_query(fid)
-	f.focused = is_focused
-	f.doc = d
-	if f.cancelled do blur()
-	return f
-}
-
-// Typing [[ in a rich field offers the notes and tasks it could link to,
-// narrowed as the title is typed; Enter or Tab puts the pick in, closed.
 
 Link_Suggest :: struct {
 	field: Id, // the field it's open on, 0 for none
@@ -707,75 +68,589 @@ Link_Suggest :: struct {
 	items: [dynamic]Note_Id,
 	at:    int,
 	query: string,
+	pick:  Note_Id,
+	shut:  int, // Escape closed it with the caret here
+}
+
+Editing :: struct {
+	bufs:     map[Id]Field_Buf,
+	want:     Id, // a field to focus as it's drawn
+	want_lo:  int,
+	want_hi:  int, // -1 for the end
+	want_n:   int,
+	hook:     Hook,
+	wrap:     string, // marks to put around the selection
+	link:     Link_Suggest,
+	link_hit: string, // a link clicked in a rich view this frame
+}
+
+eds: Editing
+
+// focus_field focuses fid as it's next drawn, with the caret at byte at (-1
+// for the end), or with everything selected.
+focus_field :: proc(fid: Id, at := -1, all := false) {
+	eds.want = fid
+	eds.want_lo, eds.want_hi = at, at
+	if all do eds.want_lo, eds.want_hi = 0, -1
+	eds.want_n = 0
+}
+
+blur_field :: proc() {
+	eds.want = 0
+	dui.blur(ui)
+}
+
+focused :: proc(fid: Id) -> bool {
+	return fid != 0 && (ui.focus == fid || eds.want == fid)
+}
+
+// editing_id is the field being edited, or about to be.
+editing_id :: proc() -> Id {
+	if eds.want != 0 do return eds.want
+	if ui.focus in eds.bufs do return ui.focus
+	return 0
+}
+
+caret_of :: proc(fid: Id) -> int {
+	if fid == eds.want do return eds.want_lo
+	_, hi := dui.field_selection(ui, fid)
+	return hi
+}
+
+// edit_set replaces a field's text, for a caller that took it, as the
+// composer does on Enter.
+edit_set :: proc(fid: Id, text: string) {
+	fb, ok := &eds.bufs[fid]
+	if !ok do return
+	strings.builder_reset(&fb.b)
+	strings.write_string(&fb.b, text)
+	dui.set_field_selection(ui, fid, len(text), len(text))
+}
+
+edit_end_frame :: proc() {
+	if eds.want != 0 {
+		eds.want_n += 1
+		if eds.want_n > 4 do eds.want = 0
+	}
+	if ui.frame % 120 != 0 do return
+	stale := make([dynamic]Id, context.temp_allocator)
+	for k, fb in eds.bufs do if fb.frame + 120 < ui.frame && k != ui.focus do append(&stale, k)
+	for k in stale {
+		fb := eds.bufs[k]
+		strings.builder_destroy(&fb.b)
+		delete_key(&eds.bufs, k)
+	}
 }
 
 @(private = "file")
-link_query :: proc(fid: Id) {
-	s := text_of()
-	lo, hi := sel()
-	ed.link.field = 0
-	if lo != hi do return
+field_style :: proc(look: Ed_Look) -> dui.Field_Style {
+	st := ui.styles.field
+	st.height = 0
+	st.padding = {}
+	st.radius = 0
+	st.border_width = 0
+	st.fill, st.border, st.hover_fill, st.hover_border, st.focus_fill, st.focus_border, st.ring =
+		{}, {}, {}, {}, {}, {}, {}
+	st.ring_spread = 0
+	st.text = ts(look.size, look.color, look.w, look.lh == 0 ? 1.2 : look.lh)
+	st.placeholder = look.place_color.a > 0 ? look.place_color : FAINT
+	st.caret = TEXT
+	st.selection_pad = 0
+	return st
+}
+
+// edit_field draws fid's text and edits it when focused. The caller writes
+// changed text back.
+edit_field :: proc(fid: Id, text: string, look: Ed_Look, loc := #caller_location) -> Ed {
+	r := Ed {
+		id   = fid,
+		text = text,
+	}
+	look := look
+	if look.lh == 0 do look.lh = 1.2
+	if look.width == {} do look.width = dui.grow()
+
+	if look.rich != .None && !focused(fid) {
+		clicked: bool
+		r.rect, clicked = rich_view(text, look, u64(fid))
+		if eds.link_hit != "" {
+			r.link = eds.link_hit
+			eds.link_hit = ""
+		} else if clicked {
+			focus_field(fid)
+		}
+		return r
+	}
+
+	fb, ok := &eds.bufs[fid]
+	if !ok {
+		eds.bufs[fid] = {}
+		fb = &eds.bufs[fid]
+		strings.builder_init(&fb.b)
+	}
+	fb.frame = ui.frame
+	if ui.focus != fid || eds.want == fid {
+		if strings.to_string(fb.b) != text {
+			strings.builder_reset(&fb.b)
+			strings.write_string(&fb.b, text)
+		}
+	}
+
+	eds.hook = {fid, look, &r, &fb.b}
+	st := field_style(look)
+	res := dui.text_area(
+		ui,
+		&fb.b,
+		{
+			id = fid,
+			rows = 1,
+			max_rows = 1 << 20,
+			borderless = true,
+			style = &st,
+			placeholder = look.placeholder,
+			width = look.width,
+			key_hook = ed_hook,
+			hook_data = &eds.hook,
+			paste_hook = look.multiline ? nil : one_line_paste,
+			substitutions = .Off,
+		},
+		loc,
+	)
+	eds.hook = {}
+	r.rect = res.rect
+	r.focused = ui.focus == fid
+
+	if eds.want == fid {
+		n := len(fb.b.buf)
+		lo := eds.want_lo < 0 ? n : min(eds.want_lo, n)
+		hi := eds.want_hi < 0 ? n : min(eds.want_hi, n)
+		dui.set_field_selection(ui, fid, lo, hi)
+		if r.focused do eds.want = 0
+		else do dui.focus(ui, fid)
+	}
+
+	if r.focused && eds.wrap != "" {
+		wrap_marks(fid, &fb.b, eds.wrap)
+		eds.wrap = ""
+	}
+	if r.focused && look.rich != .None {
+		if eds.link.pick != 0 && eds.link.field == fid do link_pick(fid, &fb.b, eds.link.pick)
+		eds.link.pick = 0
+		link_query(fid, strings.to_string(fb.b))
+		if eds.link.field == fid do link_suggest_draw(fid, &fb.b, r.rect)
+	}
+	r.text = strings.to_string(fb.b)
+	r.changed = r.text != text
+	if r.cancelled do blur_field()
+	return r
+}
+
+@(private = "file")
+one_line_paste :: proc(data: rawptr, text: string) -> (string, bool) {
+	if !strings.contains_any(text, "\r\n") do return "", false
+	s, _ := strings.replace_all(text, "\r\n", " ", context.temp_allocator)
+	s, _ = strings.replace_all(s, "\n", " ", context.temp_allocator)
+	return s, true
+}
+
+@(private = "file")
+ed_hook :: proc(data: rawptr, k: dui.Key, mods: dui.Mods) -> bool {
+	h := (^Hook)(data)
+	r := h.out
+	text := strings.to_string(h.b^)
+	lo, hi := dui.field_selection(ui, h.fid)
+	m := mods & {.Shift, .Cmd, .Alt, .Ctrl}
+
+	if eds.link.field == h.fid && len(eds.link.items) > 0 {
+		n := len(eds.link.items)
+		switch {
+		case (k == .Down && (m == {} || m == {.Ctrl})) || (k == .N && m == {.Ctrl}):
+			eds.link.at = (eds.link.at + 1) % n
+			return true
+		case (k == .Up && (m == {} || m == {.Ctrl})) || (k == .P && m == {.Ctrl}):
+			eds.link.at = (eds.link.at + n - 1) % n
+			return true
+		case (k == .Enter || k == .Tab) && m == {}:
+			eds.link.pick = eds.link.items[eds.link.at]
+			return true
+		case k == .Escape && m == {}:
+			eds.link.field = 0
+			eds.link.shut = hi
+			return true
+		}
+	}
+
+	#partial switch k {
+	case .Enter:
+		switch {
+		case m == {.Cmd}:
+			r.cmd_enter = true
+			return true
+		case m == {.Shift} && !h.look.multiline:
+			r.shift_enter = true
+			return true
+		case m == {} && !h.look.multiline:
+			r.submitted = true
+			return true
+		}
+	case .Escape:
+		if m == {} {
+			r.cancelled = true
+			return true
+		}
+	case .Tab:
+		if !h.look.nav do break
+		if m == {} {
+			r.tab = true
+			return true
+		}
+		if m == {.Shift} {
+			r.shift_tab = true
+			return true
+		}
+	case .Backspace:
+		if !h.look.nav || m != {} do break
+		if len(text) == 0 {
+			r.backspace_empty = true
+			return true
+		}
+		if lo == 0 && hi == 0 {
+			r.backspace_start = true
+			return true
+		}
+	case .Up, .Down:
+		up := k == .Up
+		if !h.look.nav do break
+		if m == {.Alt, .Shift} {
+			if up do r.alt_up = true
+			else do r.alt_down = true
+			return true
+		}
+		if m != {} && m != {.Shift} do break
+		edge := up ? hi == 0 : lo == len(text)
+		// A row on one line leaves at once, wherever its caret is.
+		rect := dui.interact(ui, h.fid).rect
+		if !strings.contains(text, "\n") && rect.h < h.look.size * h.look.lh * 1.5 do edge = true
+		if !edge do break
+		switch {
+		case m == {.Shift} && up:
+			r.shift_up = true
+		case m == {.Shift}:
+			r.shift_down = true
+		case up:
+			r.up = true
+		case:
+			r.down = true
+		}
+		return true
+	case .B, .I:
+		if m == {.Cmd} && h.look.rich != .None {
+			eds.wrap = k == .B ? "**" : "*"
+			return true
+		}
+	}
+	return false
+}
+
+// wrap_marks puts mark around the selection, or takes it off when it's
+// already there; with nothing selected the caret lands between the two.
+@(private = "file")
+wrap_marks :: proc(fid: Id, b: ^strings.Builder, mark: string) {
+	s := strings.clone(strings.to_string(b^), context.temp_allocator)
+	lo, hi := dui.field_selection(ui, fid)
+	n := len(mark)
+	out: string
+	a, c: int
+	if lo >= n &&
+	   hi + n <= len(s) &&
+	   s[lo - n:lo] == mark &&
+	   s[hi:hi + n] == mark &&
+	   (n == 2 || !(lo >= 2 && s[lo - 2] == '*')) {
+		out = strings.concatenate({s[:lo - n], s[lo:hi], s[hi + n:]}, context.temp_allocator)
+		a, c = lo - n, hi - n
+	} else {
+		out = strings.concatenate({s[:lo], mark, s[lo:hi], mark, s[hi:]}, context.temp_allocator)
+		a, c = lo + n, hi + n
+	}
+	strings.builder_reset(b)
+	strings.write_string(b, out)
+	dui.set_field_selection(ui, fid, a, c)
+}
+
+// para_range is the line around byte at.
+para_range :: proc(s: string, at: int) -> (lo, hi: int) {
+	lo, hi = at, at
+	for lo > 0 && s[lo - 1] != '\n' do lo -= 1
+	for hi < len(s) && s[hi] != '\n' do hi += 1
+	return
+}
+
+Para_Kind :: enum u8 {
+	Text,
+	Heading,
+	Bullet,
+	Quote,
+}
+
+// para_kind reads what a line is from how it starts.
+para_kind :: proc(s: string) -> (Para_Kind, int, string) {
+	if strings.has_prefix(s, "## ") do return .Heading, 3, ""
+	if strings.has_prefix(s, "# ") do return .Heading, 2, ""
+	if strings.has_prefix(s, "- ") || strings.has_prefix(s, "* ") do return .Bullet, 2, ""
+	if strings.has_prefix(s, "> ") do return .Quote, 2, ""
+	return .Text, 0, ""
+}
+
+// Rich views: the text as it reads, marks taken out.
+
+@(private = "file")
+Piece :: struct {
+	span: dui.Span,
+	link: string,
+}
+
+// inline_pieces splits a line into styled runs: **bold**, *italic*,
+// `code` and [[links]], links to tasks as chips.
+@(private = "file")
+inline_pieces :: proc(s: string, base: dui.Text_Style) -> []Piece {
+	out := make([dynamic]Piece, context.temp_allocator)
+	bold, italic, code := false, false, false
+	start := 0
+	cur :: proc(base: dui.Text_Style, bold, italic, code: bool) -> dui.Text_Style {
+		st := base
+		if bold {
+			st.weight = .Bold
+			st.color = TEXT
+		}
+		if italic do st.italic = true
+		if code do st.mono = true
+		return st
+	}
+	emit :: proc(out: ^[dynamic]Piece, s: string, st: dui.Text_Style, code: bool) {
+		if s == "" do return
+		append(out, Piece{span = {text = s, style = st, fill = code ? RAISED : {}}})
+	}
+	i := 0
+	for i < len(s) {
+		switch {
+		case !code && strings.has_prefix(s[i:], "[[") && strings.contains(s[i + 2:], "]]"):
+			emit(&out, s[start:i], cur(base, bold, italic, code), code)
+			end := i + 2 + strings.index(s[i + 2:], "]]")
+			title := s[i + 2:end]
+			st := cur(base, bold, italic, false)
+			st.color = LINK
+			t := find_by_title(title)
+			chip := t != 0 && note(t).kind == .Task
+			append(
+				&out,
+				Piece {
+					span = {
+						text = title,
+						style = st,
+						fill = chip ? with_alpha(ACCENT, 0.16) : {},
+						underline = chip ? {} : with_alpha(LINK, 0.4),
+					},
+					link = title,
+				},
+			)
+			i = end + 2
+			start = i
+		case s[i] == '`':
+			emit(&out, s[start:i], cur(base, bold, italic, code), code)
+			code = !code
+			i += 1
+			start = i
+		case !code && strings.has_prefix(s[i:], "**"):
+			emit(&out, s[start:i], cur(base, bold, italic, code), code)
+			bold = !bold
+			i += 2
+			start = i
+		case !code &&
+		     s[i] == '*' &&
+		     (italic || (i + 1 < len(s) && s[i + 1] != ' ' && strings.contains(s[i + 1:], "*"))):
+			emit(&out, s[start:i], cur(base, bold, italic, code), code)
+			italic = !italic
+			i += 1
+			start = i
+		case:
+			i += 1
+		}
+	}
+	emit(&out, s[start:], cur(base, bold, italic, code), code)
+	return out[:]
+}
+
+// rich_view draws src as it reads and says whether it was clicked; a click
+// on a link sets eds.link_hit instead.
+rich_view :: proc(src: string, look: Ed_Look, key: u64) -> (Rect, bool) {
+	if dui.column(ui, {width = look.width, clickable = true, cursor = .Text, key = key}) {
+		base := ts(look.size, look.color, look.w, look.lh)
+		if src == "" {
+			pc := look.place_color.a > 0 ? look.place_color : FAINT
+			txt(look.placeholder, look.size, pc, look.w, look.lh, width = dui.grow(), wrap = true)
+		}
+		lo := 0
+		prev := Para_Kind.Text
+		for first := true; lo <= len(src) && src != ""; first = false {
+			hi := lo
+			for hi < len(src) && src[hi] != '\n' do hi += 1
+			line := src[lo:hi]
+			kind, pre := Para_Kind.Text, 0
+			if look.rich == .Page do kind, pre, _ = para_kind(line)
+			rich_para(line[pre:], kind, base, look, first, prev)
+			prev = kind
+			if hi >= len(src) do break
+			lo = hi + 1
+		}
+	}
+	res := dui.interact(ui, ui.last_id)
+	return res.rect, res.clicked
+}
+
+@(private = "file")
+rich_para :: proc(body: string, kind: Para_Kind, base: dui.Text_Style, look: Ed_Look, first: bool, prev: Para_Kind) {
+	st := base
+	switch kind {
+	case .Text:
+		rich_line(body, st, look.strike)
+	case .Heading:
+		if !first do dui.gap(ui, 30)
+		rich_line(body, ts(20, TEXT, .Semibold, 1.65), false)
+		dui.gap(ui, 8)
+	case .Bullet:
+		if prev == .Bullet do dui.gap(ui, 3)
+		if dui.row(ui, {width = dui.grow(), gap = 10, padding = {8, 0, 0, 0}}) {
+			txt("•", st.size, TEXT, .Regular, st.line_height / st.size)
+			rich_line(body, st, false)
+		}
+	case .Quote:
+		dui.gap(ui, 14)
+		if dui.row(ui, {width = dui.grow(), gap = 14}) {
+			dui.leaf(ui, {width = dui.fixed(3), height = dui.grow(), radius = 1.5, fill = LINE})
+			st.color = MUTED
+			rich_line(body, st, false)
+		}
+		dui.gap(ui, 14)
+	}
+}
+
+@(private = "file")
+rich_line :: proc(body: string, st: dui.Text_Style, strike: bool) {
+	pieces := inline_pieces(body, st)
+	if len(pieces) == 0 {
+		dui.gap(ui, st.line_height)
+		return
+	}
+	has_link := false
+	for p in pieces do if p.link != "" do has_link = true
+	if !has_link {
+		spans := make([]dui.Span, len(pieces), context.temp_allocator)
+		for p, i in pieces do spans[i] = p.span
+		if strike {
+			if dui.box(ui, {}) {
+				dui.rich_text(ui, spans, {size = st.size, line_height = st.line_height, width = dui.fit()})
+				dui.leaf(
+					ui,
+					{
+						position = .Absolute,
+						anchor = {0, 0.55},
+						pivot = {0, 0.5},
+						width = dui.grow(),
+						height = dui.fixed(1.2),
+						fill = st.color,
+					},
+				)
+			}
+			return
+		}
+		dui.rich_text(ui, spans, {size = st.size, line_height = st.line_height, width = dui.grow()})
+		return
+	}
+	// Links take their own clicks, so the line is laid out a word at a time.
+	if dui.row(ui, {width = dui.grow(), wrap = true}) {
+		for p, pi in pieces {
+			if p.link != "" {
+				if dui.box(
+					ui,
+					{
+						radius = 4,
+						padding = p.span.fill.a > 0 ? {4, 0, 4, 0} : {},
+						fill = p.span.fill,
+						hover = {fill = with_alpha(ACCENT, 0.24)},
+						clickable = true,
+						cursor = .Pointer,
+						role = .Link,
+						label = p.link,
+						key = u64(pi),
+					},
+				) {
+					sp := p.span
+					sp.fill = {}
+					dui.rich_text(ui, {sp}, {size = st.size, line_height = st.line_height, nowrap = true})
+				}
+				if dui.interact(ui, ui.last_id).clicked do eds.link_hit = p.link
+				continue
+			}
+			rest := p.span.text
+			for w := 0; rest != ""; w += 1 {
+				j := strings.index_byte(rest, ' ')
+				word := j < 0 ? rest : rest[:j + 1]
+				rest = rest[len(word):]
+				sp := p.span
+				sp.text = word
+				dui.rich_text(
+					ui,
+					{sp},
+					{size = st.size, line_height = st.line_height, nowrap = true, key = u64(pi * 4096 + w)},
+				)
+			}
+		}
+	}
+}
+
+// Typing [[ in a rich field offers the notes and tasks it could link to,
+// narrowed as the title is typed; Enter or Tab puts the pick in, closed.
+
+@(private = "file")
+link_query :: proc(fid: Id, s: string) {
+	lo, hi := dui.field_selection(ui, fid)
+	if eds.link.field == fid do eds.link.field = 0
+	if lo != hi || hi > len(s) do return
 	pl, _ := para_range(s, lo)
 	open := strings.last_index(s[pl:lo], "[[")
 	if open < 0 do return
 	from := pl + open + 2
 	q := s[from:lo]
 	if strings.contains(q, "]]") || len(q) > 60 do return
-	if q != ed.link.query || ed.link.from != from {
-		ed.link.at = 0
-		delete(ed.link.query)
-		ed.link.query = strings.clone(q)
+	if eds.link.shut == lo && eds.link.from == from do return
+	if q != eds.link.query || eds.link.from != from {
+		eds.link.at = 0
+		eds.link.shut = -1
+		delete(eds.link.query)
+		eds.link.query = strings.clone(q)
 	}
-	ed.link.from = from
-	clear(&ed.link.items)
-	link_matches(q, &ed.link.items, 7)
-	if len(ed.link.items) == 0 do return
-	ed.link.at = clamp(ed.link.at, 0, len(ed.link.items) - 1)
-	ed.link.field = fid
+	eds.link.from = from
+	clear(&eds.link.items)
+	link_matches(q, &eds.link.items, 7)
+	if len(eds.link.items) == 0 do return
+	eds.link.at = clamp(eds.link.at, 0, len(eds.link.items) - 1)
+	eds.link.field = fid
 }
 
 @(private = "file")
-link_keys :: proc() {
-	n := len(ed.link.items)
-	if n == 0 do return
-	for &e in plat.events {
-		if e.used || e.kind != .Key do continue
-		m := e.mods & {.Shift, .Cmd, .Alt, .Ctrl}
-		#partial switch e.key {
-		case .Down:
-			if m != {} && m != {.Ctrl} do continue
-			ed.link.at = (ed.link.at + 1) % n
-		case .Up:
-			if m != {} && m != {.Ctrl} do continue
-			ed.link.at = (ed.link.at + n - 1) % n
-		case .N, .P:
-			if m != {.Ctrl} do continue
-			ed.link.at = (ed.link.at + (e.key == .N ? 1 : n - 1)) % n
-		case .Enter, .Tab:
-			if m != {} do continue
-			link_pick(ed.link.items[ed.link.at])
-		case .Escape:
-			ed.link.field = 0
-		case:
-			continue
-		}
-		e.used = true
-		if ed.link.field == 0 do return
-	}
-}
-
-@(private = "file")
-link_pick :: proc(nid: Note_Id) {
-	s := text_of()
-	end := ed.caret
+link_pick :: proc(fid: Id, b: ^strings.Builder, nid: Note_Id) {
+	s := strings.clone(strings.to_string(b^), context.temp_allocator)
+	_, end := dui.field_selection(ui, fid)
+	from := min(eds.link.from, end)
 	close := strings.has_prefix(s[end:], "]]")
 	title := note(nid).title
-	ed.anchor = ed.link.from
-	ed.caret = end
-	replace(close ? title : strings.concatenate({title, "]]"}, context.temp_allocator), 3)
-	if close do ed.caret += 2
-	ed.anchor = ed.caret
-	ed.link.field = 0
+	out := strings.concatenate({s[:from], title, close ? "" : "]]", s[end:]}, context.temp_allocator)
+	strings.builder_reset(b)
+	strings.write_string(b, out)
+	at := from + len(title) + 2
+	dui.set_field_selection(ui, fid, at, at)
+	eds.link.field = 0
+	eds.link.shut = at
 }
 
 // link_matches finds what a link could point to: notes and boards, then
@@ -799,99 +674,72 @@ link_matches :: proc(q: string, out: ^[dynamic]Note_Id, limit: int) {
 	pass(ql, out, limit, false)
 }
 
-// link_suggest_draw draws the open suggestions under the caret, over
-// everything; it's called once the frame's screens are drawn.
-link_suggest_draw :: proc() {
-	if ed.link.field == 0 || !focused(ed.link.field) do return
-	@(static) last_mouse: Vec2
-	moved := plat.mouse != last_mouse
-	last_mouse = plat.mouse
-	w: f32 = 340
-	rows := len(ed.link.items)
-	h := 12 + f32(rows) * 32
-	x := min(ed.caret_box.x - 12, plat.w - w - 12)
-	y := ed.caret_box.y + ed.caret_box.height + 6
-	if y + h > plat.h - 8 do y = ed.caret_box.y - 6 - h
-	r := Rect{x, y, w, h}
-	if contains(r, plat.mouse) && plat.pressed do ed.claimed = true
-	shadow(r, 10, {0, 12}, 32, 0, {0, 0, 0, 110})
-	rrect(r, 10, CARD)
-	stroke(r, 10, 1, LINE)
-	for nid, i in ed.link.items {
-		n := note(nid)
-		row := Rect{r.x + 6, r.y + 6 + f32(i) * 32, w - 12, 32}
-		rid := id("link-sugg", int(nid))
-		if clicked(rid, row) {
-			link_pick(nid)
-			return
-		}
-		if ui.hot == rid && moved do ed.link.at = i
-		if i == ed.link.at do rrect(row, 6, MENU_HOVER)
-		cy := row.y + 16
-		switch n.kind {
-		case .Task:
-			checkbox(0, row.x + 10, cy, n.done, .Search)
-		case .Board:
-			draw_icon(.Board, row.x + 9, cy - 7.5, 15, 15, MUTED)
-		case .Page, .List:
-			draw_icon(.Note, row.x + 9, cy - 7.5, 15, 15, MUTED)
-		}
-		loc := ""
-		if n.kind == .Task {
-			if _, l := board_of(nid); l != 0 do loc = note(l).title
-		} else if n.parent != 0 {
-			loc = note(n.parent).title
-		}
-		wst := style(.Regular, 12, FAINT)
-		ww := loc == "" ? 0 : measure(loc, wst)
-		tst := style(.Regular, 13.5, TEXT)
-		mid_text(row.x + 32, cy, fit(n.title, tst, row.width - 32 - ww - 22), tst)
-		if loc != "" do mid_text(row.x + row.width - 10 - ww, cy, fit(loc, wst, 120), wst)
-	}
-}
-
-draw_selection :: proc(d: ^Doc, x, y: f32, lo, hi: int) {
-	for l, li in d.lines {
-		a, b := line_span(d, li)
-		if b < lo || a > hi do continue
-		s := max(a, lo)
-		e := min(b, hi)
-		x0, _ := caret_at(d, s)
-		x1, _ := caret_at(d, e)
-		// A selection running past the line's end shows a little of the break.
-		if hi > b && li + 1 < len(d.lines) do x1 += 5
-		if x1 <= x0 do continue
-		fill({x + x0, y + l.y, x1 - x0, l.h}, SELECTION)
-	}
-}
-
-// wrap_marks puts mark around the selection, or takes it off when it's already
-// there; with nothing selected the caret lands between the two.
 @(private = "file")
-wrap_marks :: proc(s, mark: string) {
-	lo, hi := sel()
-	n := len(mark)
-	if lo >= n && hi + n <= len(s) && s[lo - n:lo] == mark && s[hi:hi + n] == mark && (n == 2 || !(lo >= 2 && s[lo - 2] == '*')) {
-		t := strings.clone(s[lo:hi], context.temp_allocator)
-		ed.anchor, ed.caret = lo - n, hi + n
-		replace(t, 3)
-		ed.anchor, ed.caret = lo - n, hi - n
-		return
+link_suggest_draw :: proc(fid: Id, b: ^strings.Builder, at: Rect) {
+	anchor := dui.Anchor {
+		mode   = .Rect,
+		rect   = at,
+		side   = .Bottom,
+		align  = .Start,
+		offset = 6,
 	}
-	t := strings.concatenate({mark, s[lo:hi], mark}, context.temp_allocator)
-	replace(t, 3)
-	ed.anchor, ed.caret = lo + n, hi + n
+	panel := dui.Box {
+		width = dui.fixed(340),
+		padding = dui.all(6),
+		radius = 10,
+		fill = CARD,
+		border = LINE,
+		border_width = 1,
+		shadow = {color = {0, 0, 0, 110}, offset = {0, 12}, blur = 32},
+	}
+	if dui.layer(ui, {anchor = anchor, keep_focus = true, box = panel}) {
+		for nid, i in eds.link.items {
+			n := note(nid)
+			if dui.row(
+				ui,
+				{
+					width = dui.grow(),
+					height = dui.fixed(32),
+					padding = {10, 0, 10, 0},
+					gap = 9,
+					align = .Center,
+					radius = 6,
+					fill = i == eds.link.at ? MENU_HOVER : {},
+					clickable = true,
+					cursor = .Pointer,
+					key = u64(nid),
+				},
+			) {
+				switch n.kind {
+				case .Task:
+					checkbox(n.done, .Search, false)
+				case .Board:
+					icon(.Board, 15, MUTED)
+				case .Page, .List:
+					icon(.Note, 15, MUTED)
+				}
+				txt(n.title, 13.5, TEXT, width = dui.grow())
+				loc := ""
+				if n.kind == .Task {
+					if _, l := board_of(nid); l != 0 do loc = note(l).title
+				} else if n.parent != 0 {
+					loc = note(n.parent).title
+				}
+				if loc != "" do txt(loc, 12, FAINT, width = dui.fit(0, 120))
+			}
+			res := dui.interact(ui, ui.last_id)
+			if res.hovered && dui.pointer_moved(ui) do eds.link.at = i
+			if res.clicked {
+				link_pick(fid, b, nid)
+				return
+			}
+		}
+	}
 }
 
-// edit_set replaces the focused field's text, for a caller that consumed it,
-// as the composer does on Enter.
-edit_set :: proc(fid: Id, text: string) {
-	if !focused(fid) do return
-	clear(&ed.buf)
-	append(&ed.buf, text)
-	ed.caret = len(ed.buf)
-	ed.anchor = ed.caret
-	ed.want_x = -1
-	clear(&ed.undo)
-	clear(&ed.redo)
+// field_text is what a field holds now, while it's edited.
+field_text :: proc(fid: Id) -> (string, bool) {
+	fb, ok := &eds.bufs[fid]
+	if !ok do return "", false
+	return strings.to_string(fb.b), true
 }

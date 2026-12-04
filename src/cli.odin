@@ -9,7 +9,7 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:thread"
-import sdl "vendor:sdl3"
+import "libs:dui"
 
 // `systemv2 COMMAND ...` reads and changes the store from a terminal or an
 // agent. While the app runs it owns the store, so commands go to it over a
@@ -60,7 +60,8 @@ command_help :: proc(cmd: string) -> (string, bool) {
                subtasks, a page's pages
 
 --done  with ls REF, done tasks too
-`, true
+`,
+			true
 	case "show":
 		return `Usage: systemv2 show REF [--json]
 
@@ -70,7 +71,8 @@ A note's fields, body, subtasks or pages, and log.
 		return `Usage: systemv2 search QUERY [--json]
 
 Notes whose title or body has QUERY (any case), then matching log lines.
-`, true
+`,
+			true
 	case "sql":
 		return `Usage: systemv2 sql QUERY [--json]
 
@@ -84,7 +86,8 @@ kind: 0 page, 1 board, 2 list, 3 task. parent 0 is the top. Days count from
 1970-01-01. A log with note 0 is a line on that day's Today. Skip deleted = 1.
 
   systemv2 sql "select id, title from notes where kind = 3 and done = 0 and deleted = 0"
-`, true
+`,
+			true
 	case "add":
 		return `Usage: systemv2 add KIND ... [--json]
 
@@ -95,17 +98,20 @@ kind: 0 page, 1 board, 2 list, 3 task. parent 0 is the top. Days count from
   add list BOARD TITLE
 
 Prints the new note's id.
-`, true
+`,
+			true
 	case "log":
 		return `Usage: systemv2 log TEXT [--on REF] [--json]
 
 A line on Today, or with --on on a task's or page's log.
-`, true
+`,
+			true
 	case "edit":
 		return `Usage: systemv2 edit REF [--title T] [--body TEXT] [--append TEXT] [--json]
 
 --body replaces the body, --append adds a line to it. TEXT - reads stdin.
-`, true
+`,
+			true
 	case "done", "undone":
 		return `Usage: systemv2 done REF...
        systemv2 undone REF...
@@ -117,14 +123,16 @@ Ticks tasks, or unticks them.
        systemv2 untoday REF...
 
 Puts tasks on Today, where they stay until done, or takes them off.
-`, true
+`,
+			true
 	case "mv":
 		return `Usage: systemv2 mv REF TO [--json]
 
   task  to a LIST, a TASK (as its subtask) or unfiled
   page  to a PAGE or root
   list  to a BOARD
-`, true
+`,
+			true
 	case "rm":
 		return `Usage: systemv2 rm REF...
 
@@ -135,12 +143,8 @@ Deletes notes and everything under them.
 
 Replaces the store at $SV2_DB with sample, empty, stale, big or edge.
 --force allows the real store.
-`, true
-	case "ctl":
-		return `Usage: systemv2 ctl STEP...
-
-Sends script steps (see src/script.odin) to an app run with SV2_CONTROL=1.
-`, true
+`,
+			true
 	}
 	return "", false
 }
@@ -196,8 +200,6 @@ cli_main :: proc(args: []string) -> int {
 	switch args[0] {
 	case "seed":
 		return cli_seed(args[1:])
-	case "ctl":
-		return ctl_main()
 	}
 	input := ""
 	for a in args do if a == "-" {
@@ -300,7 +302,11 @@ parse_args :: proc(args: []string) -> bool {
 		} else if slice.contains(BOOL_FLAGS, name) {
 			cli.opts[name] = "yes"
 		} else {
-			usage("no option --%s; see systemv2 %s--help", name, len(cli.pos) > 0 ? fmt.tprintf("%s ", cli.pos[0]) : "")
+			usage(
+				"no option --%s; see systemv2 %s--help",
+				name,
+				len(cli.pos) > 0 ? fmt.tprintf("%s ", cli.pos[0]) : "",
+			)
 			return false
 		}
 	}
@@ -1270,9 +1276,7 @@ serve_loop :: proc(sock: posix.FD) {
 			sync.mutex_lock(&serve.lock)
 			serve.args, serve.input, serve.pending = args[:], input, true
 			sync.mutex_unlock(&serve.lock)
-			e: sdl.Event
-			e.type = .USER
-			_ = sdl.PushEvent(&e)
+			if ui != nil do dui.wake_from_thread(ui)
 			sync.sema_wait(&serve.done)
 			reply = serve.reply
 		}
@@ -1353,4 +1357,12 @@ cli_seed :: proc(args: []string) -> int {
 	db_save()
 	fmt.printfln("seeded %s with %q: %d notes, %d log lines", path, name, len(db.notes) - 1, len(db.logs))
 	return 0
+}
+
+// cli_serve_waiting says a command came in for the next frame to run.
+cli_serve_waiting :: proc() -> bool {
+	if !serve.on do return false
+	sync.mutex_lock(&serve.lock)
+	defer sync.mutex_unlock(&serve.lock)
+	return serve.pending
 }

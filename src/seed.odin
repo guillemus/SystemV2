@@ -80,13 +80,29 @@ seed_sample :: proc() {
 
 	// Notes, inside notes.
 	projects := page(0, "Projects", "What I'm building, one note each.")
-	sv2 := page(projects, "SystemV2", "A notes app for me: notes inside notes, a Today list, a board.\nPlan lives on the [[Work]] board. Decisions in [[Data model]].")
-	page(sv2, "Data model", "One notes table. A task is a note with a checkbox, a list is a column of a board.\n- lines on a day are their own table\n- links are just [[titles]] in the text")
+	sv2 := page(
+		projects,
+		"SystemV2",
+		"A notes app for me: notes inside notes, a Today list, a board.\nPlan lives on the [[Work]] board. Decisions in [[Data model]].",
+	)
+	page(
+		sv2,
+		"Data model",
+		"One notes table. A task is a note with a checkbox, a list is a column of a board.\n- lines on a day are their own table\n- links are just [[titles]] in the text",
+	)
 	page(sv2, "Ideas", "- quick capture from the menu bar\n- export a day as markdown\n- dark and light themes")
-	trip := page(projects, "Bike trip", "Girona to Perpignan over three days. Packing list below, route in [[Route]].\n- tent\n- two spare tubes\n- rain jacket")
+	trip := page(
+		projects,
+		"Bike trip",
+		"Girona to Perpignan over three days. Packing list below, route in [[Route]].\n- tent\n- two spare tubes\n- rain jacket",
+	)
 	page(trip, "Route", "Day 1: Girona, Olot. Day 2: Camprodon. Day 3: over the col to Perpignan.")
 	reading := page(0, "Reading notes")
-	page(reading, "A Philosophy of Software Design", "Deep modules: a simple interface over a lot of work.\nComplexity is what makes a system hard to change.")
+	page(
+		reading,
+		"A Philosophy of Software Design",
+		"Deep modules: a simple interface over a lot of work.\nComplexity is what makes a system hard to change.",
+	)
 	page(reading, "Shape Up", "Fixed time, variable scope. Appetite before estimate.")
 	recipes := page(0, "Recipes")
 	page(recipes, "Pasta al limone", "- 200g spaghetti\n- one lemon, zest and juice\n- butter, parmesan, black pepper")
@@ -100,7 +116,12 @@ seed_sample :: proc() {
 	waiting := list(work, "Waiting", .Sky)
 	shipped := list(work, "Done", .Green)
 
-	scroll := task(doing, "Scrollbars everywhere", T - 3, "Board, pages and Today. Shift and the wheel scroll the board sideways.")
+	scroll := task(
+		doing,
+		"Scrollbars everywhere",
+		T - 3,
+		"Board, pages and Today. Shift and the wheel scroll the board sideways.",
+	)
 	task(scroll, "vertical bar on pages")
 	hbar := task(scroll, "horizontal bar on the board")
 	done(hbar, T - 1)
@@ -197,7 +218,11 @@ seed_big :: proc() {
 		for li in 0 ..< 8 {
 			l := list(b, fmt.tprintf("List %d.%d", bi + 1, li + 1), Tint(li % 6))
 			for ti in 0 ..< 150 {
-				t := task(l, fmt.tprintf("task %d.%d.%d with a title of ordinary length", bi + 1, li + 1, ti + 1), T - Day(ti % 90))
+				t := task(
+					l,
+					fmt.tprintf("task %d.%d.%d with a title of ordinary length", bi + 1, li + 1, ti + 1),
+					T - Day(ti % 90),
+				)
 				if ti % 7 == 0 do done(t, T - Day(ti % 30))
 				if ti < 2 && li < 3 do today(t, T - Day(ti), f32(bi * 100 + li * 10 + ti))
 			}
@@ -206,7 +231,11 @@ seed_big :: proc() {
 	for a in 0 ..< 10 {
 		pa := page(0, fmt.tprintf("area %d", a + 1))
 		for p in 0 ..< 10 {
-			pp := page(pa, fmt.tprintf("topic %d.%d", a + 1, p + 1), "a few lines\n- with a list\n- and [[area 1]] linked")
+			pp := page(
+				pa,
+				fmt.tprintf("topic %d.%d", a + 1, p + 1),
+				"a few lines\n- with a list\n- and [[area 1]] linked",
+			)
 			for q in 0 ..< 10 do page(pp, fmt.tprintf("note %d.%d.%d", a + 1, p + 1, q + 1), "short")
 		}
 	}
@@ -221,7 +250,11 @@ seed_edge :: proc() {
 	l := list(b, "A list with a very long name that won't fit its column", .Red)
 	list(b, "", .Gray)
 	new_note(.Board, 0, "Board with no lists")
-	long := task(l, "A task whose title is long enough to wrap over three lines on a card, and then keeps going a little more just to be sure", T)
+	long := task(
+		l,
+		"A task whose title is long enough to wrap over three lines on a card, and then keeps going a little more just to be sure",
+		T,
+	)
 	today(long, T, 1)
 	task(l, "", T)
 	task(l, "émojis 🎉 and accents: ñandú, Größe, 日本語のテキスト", T)
@@ -235,5 +268,10 @@ seed_edge :: proc() {
 	page(0, "a very long page", strings.to_string(body))
 	page(0, "")
 	log(0, T, strings.repeat("a line with no spaces at all ", 1, context.temp_allocator), 3)
-	log(0, T, "averyveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryverylongwordthatcannotwrap", 4)
+	log(
+		0,
+		T,
+		"averyveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryverylongwordthatcannotwrap",
+		4,
+	)
 }

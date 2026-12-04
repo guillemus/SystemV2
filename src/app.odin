@@ -32,75 +32,32 @@ Place :: struct {
 }
 
 App :: struct {
-	screen:       Screen,
-	board:        Note_Id,
-	page:         Note_Id,
-	view:         View,
-	search:       bool,
-	search_t:     f32,
-	query:        string,
-	scope:        Search_Scope,
-	search_at:    int,
-	day_open:     map[Day]bool,
-	older:        int, // how many more earlier days are shown
-	back:         [dynamic]Place,
-	forward:      [dynamic]Place,
-	adding:       Note_Id, // the list whose "Add a card" field is open
-	adding_text:  string,
-	composer:     string,
-	log_text:     string,
-	fresh:        Note_Id, // a subtask just made, deleted if left empty
-	fresh_ctx:    int,
-	board_x:      f32, // how far the columns are scrolled sideways
-	board_x_to:   f32, // and where that is gliding to
-	show_list:    Note_Id, // a list just made, scrolled into view
-	drag:         Drag,
-	drop:         Drop,
-	tree_drag:    Tree_Drag,
-	list_menu:    Note_Id, // the task whose "Move to list" menu is open
-	list_at:      Vec2,
-	list_frame:   u64,
-	list_query:   string,
-	menu:         Menu, // the right-click menu
-	renaming:     Note_Id, // a sidebar row being renamed in place
-	toast:        string,
-	toast_t:      f64,
-	toast_undo:   bool, // the toast offers to undo a delete
-}
-
-// A page dragged in the sidebar tree, and where it would land.
-Tree_Drag :: struct {
-	page:     Note_Id,
-	parent:   Note_Id,
-	index:    int,
-	ok:       bool,
-	mark:     Rect, // the line between rows, or the row it would go into
-	into:     bool,
-	hover:    Note_Id, // a closed row held over, opened after a moment
-	hover_at: f64,
-}
-
-Drag :: struct {
-	card:   Note_Id,
-	col:    Note_Id, // or a whole list, dragged by its head
-	grab:   Vec2, // where in the card it was taken
-	size:   Vec2,
-	list:   Note_Id, // the list it would drop into
-	index:  int, // and before which card there
-	active: bool,
-	tilt:   f32, // degrees, leaning into the way it moves
-	vx:     f32, // how fast it moves sideways, points a second
-	last:   Vec2,
-}
-
-// A card or list let go, flying from the mouse to where it landed.
-Drop :: struct {
-	card, col: Note_Id,
-	from, to:  Vec2,
-	size:      Vec2,
-	tilt:      f32,
-	t:         f32, // 0 to 1
-	seen:      bool, // its place was found this frame
+	screen:      Screen,
+	board:       Note_Id,
+	page:        Note_Id,
+	view:        View,
+	search:      bool,
+	query:       string,
+	scope:       Search_Scope,
+	search_at:   int,
+	day_open:    map[Day]bool,
+	older:       int, // how many more earlier days are shown
+	back:        [dynamic]Place,
+	forward:     [dynamic]Place,
+	adding:      Note_Id, // the list whose "Add a card" field is open
+	adding_text: string,
+	composer:    string,
+	log_text:    string,
+	fresh:       Note_Id, // a subtask just made, deleted if left empty
+	fresh_ctx:   int,
+	show_list:   Note_Id, // a list just made, scrolled into view
+	list_menu:   Note_Id, // the task whose "Move to list" menu is open
+	list_at:     Vec2,
+	list_query:  string,
+	renaming:    Note_Id, // a sidebar row being renamed in place
+	toast:       string,
+	toast_t:     f64,
+	toast_undo:  bool, // the toast offers to undo a delete
 }
 
 app: App
@@ -123,12 +80,9 @@ set_place :: proc(p: Place) {
 		if !n.deleted && n.kind == .Page && n.title == "" && n.body == "" && len(kids_of(app.page)) == 0 do drop_note(app.page)
 	}
 	app.screen, app.board, app.page = p.screen, p.board, p.page
-	app.board_x, app.board_x_to = 0, 0
 	app.adding = 0
-	app.menu = {}
 	outline_clear()
-	blur()
-	scroll_reset(id("main"))
+	blur_field()
 }
 
 go_back :: proc() {
@@ -191,7 +145,7 @@ toast :: proc(s: string, undo := false) {
 	// Callers pass temp strings, which die at the end of the frame.
 	delete(app.toast)
 	app.toast = strings.clone(s)
-	app.toast_t = ui.t
+	app.toast_t = ui.time
 	app.toast_undo = undo
 }
 

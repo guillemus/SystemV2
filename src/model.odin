@@ -59,12 +59,12 @@ Log :: struct {
 }
 
 Store :: struct {
-	notes: [dynamic]Note, // index is the id; 0 is unused
-	logs:  [dynamic]Log,
-	today: Day,
-	dirty: bool,
+	notes:    [dynamic]Note, // index is the id; 0 is unused
+	logs:     [dynamic]Log,
+	today:    Day,
+	dirty:    bool,
 	dirty_at: f64,
-	gen:   u64, // bumped on every change, so derived lists know to rebuild
+	gen:      u64, // bumped on every change, so derived lists know to rebuild
 }
 
 db: Store
@@ -86,7 +86,7 @@ note :: proc(nid: Note_Id) -> ^Note {
 touch :: proc(n: ^Note = nil) {
 	if n != nil do n.updated = db.today
 	db.dirty = true
-	db.dirty_at = ui.t
+	db.dirty_at = ui != nil ? ui.time : 0
 	db.gen += 1
 }
 
@@ -94,9 +94,9 @@ touch :: proc(n: ^Note = nil) {
 // tables ask for them per row, and scanning every note each time is slow.
 @(private = "file")
 Kids :: struct {
-	gen:  u64,
-	ok:   bool,
-	of:   map[Note_Id][dynamic]Note_Id,
+	gen: u64,
+	ok:  bool,
+	of:  map[Note_Id][dynamic]Note_Id,
 }
 
 @(private = "file")
@@ -122,7 +122,17 @@ new_note :: proc(kind: Kind, parent: Note_Id, title: string) -> Note_Id {
 	nid := Note_Id(len(db.notes))
 	order: f32 = 0
 	for n in db.notes do if !n.deleted && n.parent == parent && n.kind == kind do order = max(order, n.order)
-	append(&db.notes, Note{kind = kind, parent = parent, title = strings.clone(title), created = db.today, updated = db.today, order = order + 1})
+	append(
+		&db.notes,
+		Note {
+			kind = kind,
+			parent = parent,
+			title = strings.clone(title),
+			created = db.today,
+			updated = db.today,
+			order = order + 1,
+		},
+	)
 	touch()
 	return nid
 }
