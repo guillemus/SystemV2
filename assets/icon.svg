@@ -1,23 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#23222e"/>
-      <stop offset="1" stop-color="#0c0d10"/>
-    </linearGradient>
-    <linearGradient id="mark" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#b3a8ff"/>
-      <stop offset="1" stop-color="#7a69f0"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#8b7cf6" stop-opacity="0.35"/>
-      <stop offset="1" stop-color="#8b7cf6" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
-  <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="3"/>
-  <circle cx="512" cy="540" r="330" fill="url(#glow)"/>
-  <g transform="translate(152 152) scale(30)" fill="none" stroke="url(#mark)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-    <path d="m15 14 5-5-5-5"/>
-    <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#F3F3F1"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="none" stroke="#000000" stroke-opacity="0.08" stroke-width="3"/>
+  <g fill="#111318">
+    <path d="M297.8 287.0 L521.0 287.0 A10.8 10.8 0 0 1 531.8 297.8 L531.8 389.59999999999997 A10.8 10.8 0 0 1 521.0 400.4 L503.0 400.4 A10.8 10.8 0 0 1 492.2 389.59999999999997 L492.2 337.40000000000003 A10.8 10.8 0 0 0 481.4 326.6 L337.40000000000003 326.6 A10.8 10.8 0 0 0 326.6 337.40000000000003 L326.6 481.4 A10.8 10.8 0 0 0 337.40000000000003 492.2 L389.59999999999997 492.2 A10.8 10.8 0 0 1 400.4 503.0 L400.4 521.0 A10.8 10.8 0 0 1 389.59999999999997 531.8 L297.8 531.8 A10.8 10.8 0 0 1 287.0 521.0 L287.0 297.8 A10.8 10.8 0 0 1 297.8 287.0 Z"/>
+    <path d="M726.2 737.0 L503.0 737.0 A10.8 10.8 0 0 1 492.2 726.2 L492.2 634.4 A10.8 10.8 0 0 1 503.0 623.6 L521.0 623.6 A10.8 10.8 0 0 1 531.8 634.4 L531.8 686.6 A10.8 10.8 0 0 0 542.5999999999999 697.4 L686.6 697.4 A10.8 10.8 0 0 0 697.4 686.6 L697.4 542.5999999999999 A10.8 10.8 0 0 0 686.6 531.8 L634.4 531.8 A10.8 10.8 0 0 1 623.6 521.0 L623.6 503.0 A10.8 10.8 0 0 1 634.4 492.2 L726.2 492.2 A10.8 10.8 0 0 1 737.0 503.0 L737.0 726.2 A10.8 10.8 0 0 1 726.2 737.0 Z"/>
+    <rect x="440.0" y="440.0" width="144.0" height="144.0" rx="10.8"/>
   </g>
 </svg>
