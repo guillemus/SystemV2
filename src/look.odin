@@ -243,7 +243,6 @@ styles :: proc() -> dui.Styles {
 // a filled dot) and turned into markup drawn in the current color.
 
 Icon :: enum u8 {
-	Logo,
 	Search,
 	Plus,
 	Chevron_Down,
@@ -271,7 +270,6 @@ Icon_Def :: struct {
 
 @(private = "file")
 ICONS := [Icon]Icon_Def {
-	.Logo          = {"p:m15 14 5-5-5-5;p:M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13", true},
 	.Search        = {"c:11 11 7;p:m20 20-3.5-3.5", true},
 	.Plus          = {"p:M12 5v14M5 12h14", true},
 	.Chevron_Down  = {"p:m6 9 6 6 6-6", true},
@@ -346,6 +344,14 @@ icon :: proc(icon: Icon, size: f32, color: Color, stroke_w: f32 = 1.75, key: u64
 		{width = dui.fixed(size), height = dui.fixed(size), color = color, key = key},
 		loc,
 	)
+}
+
+// The app icon's mark (assets/icon.svg) without its tile, in one color.
+@(private = "file")
+LOGO_SVG :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="287 287 450 450" fill="currentColor"><path d="M297.8 287H521a10.8 10.8 0 0 1 10.8 10.8v91.8a10.8 10.8 0 0 1-10.8 10.8h-18a10.8 10.8 0 0 1-10.8-10.8v-52.2a10.8 10.8 0 0 0-10.8-10.8h-144a10.8 10.8 0 0 0-10.8 10.8v144a10.8 10.8 0 0 0 10.8 10.8h52.2a10.8 10.8 0 0 1 10.8 10.8v18a10.8 10.8 0 0 1-10.8 10.8h-91.8A10.8 10.8 0 0 1 287 521V297.8A10.8 10.8 0 0 1 297.8 287z"/><path d="M726.2 737H503a10.8 10.8 0 0 1-10.8-10.8v-91.8a10.8 10.8 0 0 1 10.8-10.8h18a10.8 10.8 0 0 1 10.8 10.8v52.2a10.8 10.8 0 0 0 10.8 10.8h144a10.8 10.8 0 0 0 10.8-10.8v-144a10.8 10.8 0 0 0-10.8-10.8h-52.2a10.8 10.8 0 0 1-10.8-10.8v-18a10.8 10.8 0 0 1 10.8-10.8h91.8A10.8 10.8 0 0 1 737 503v223.2a10.8 10.8 0 0 1-10.8 10.8z"/><rect x="440" y="440" width="144" height="144" rx="10.8"/></svg>`
+
+logo :: proc(size: f32, color: Color) {
+	dui.svg(ui, LOGO_SVG, {width = dui.fixed(size), height = dui.fixed(size), color = color})
 }
 
 // icon_button is a square button with an icon in its middle; it brightens

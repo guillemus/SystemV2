@@ -12,7 +12,8 @@ import "libs:dui"
 ui: ^dui.UI
 
 main :: proc() {
-	if len(os.args) > 1 do os.exit(cli_main(os.args[1:]))
+	// --dui-* options go to dui's test harness (tools/shots.nu), not the CLI.
+	if len(os.args) > 1 && !strings.has_prefix(os.args[1], "--dui-") do os.exit(cli_main(os.args[1:]))
 
 	db.today = current_day()
 	cli_serve_init()

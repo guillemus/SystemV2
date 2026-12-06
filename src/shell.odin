@@ -21,22 +21,10 @@ top_bar :: proc() {
 				height = dui.grow(),
 				align = .Center,
 				gap = 9,
-				padding = {leading > 0 ? leading + 6 : 14, 0, 0, 0},
+				padding = {leading > 0 ? leading + 9 : 14, 0, 0, 0},
 			},
 		) {
-			if dui.box(
-				ui,
-				{
-					width = dui.fixed(26),
-					height = dui.fixed(26),
-					radius = 7,
-					gradient = dui.linear_gradient(135, ACCENT, hex(0x4f4596)),
-					align = .Center,
-					justify = .Center,
-				},
-			) {
-				icon(.Logo, 14, BG, 2.5)
-			}
+			logo(16, TEXT)
 			txt("Guillem's notes", 13.5, TEXT, .Semibold)
 		}
 		dui.leaf(ui, {width = dui.fixed(1), height = dui.grow(), fill = LINE})
@@ -147,7 +135,6 @@ Row_Opts :: struct {
 	depth:      int,
 	expandable: bool,
 	open:       bool,
-	count:      int,
 	spacer:     bool,
 	nid:        Note_Id,
 	mark:       u8, // a drop line above (1) or below (2), or a ring (3)
@@ -183,6 +170,7 @@ sidebar_row :: proc(label: string, o: Row_Opts, key: u64, loc := #caller_locatio
 					width = dui.fixed(21),
 					height = dui.fixed(20),
 					align = .Center,
+					justify = .Center,
 					clickable = true,
 					cursor = .Pointer,
 					role = .Button,
@@ -211,7 +199,6 @@ sidebar_row :: proc(label: string, o: Row_Opts, key: u64, loc := #caller_locatio
 			color := h ? TEXT : MUTED
 			txt(untitled(label), 13, label == "" ? FAINT : color, width = dui.grow())
 		}
-		if o.count >= 0 do txt(fmt.tprintf("%d", o.count), 11.5, FAINT)
 		if o.mark == 1 || o.mark == 2 {
 			at: f32 = o.mark == 1 ? 0 : 1
 			dui.leaf(
@@ -247,19 +234,15 @@ section :: proc(label: string, loc := #caller_location) -> (add: bool) {
 	return
 }
 
-open_count :: proc(board: Note_Id) -> int {
-	c := 0
-	for l in children(board, .List) do for t in children(l, .Task) do if !note(t).done do c += 1
-	return c
-}
-
 sidebar :: proc() {
 	if dui.scroll(
 		ui,
 		{
 			width = dui.fixed(SIDEBAR - 1),
 			height = dui.grow(),
-			padding = {8, 10, 8, 14},
+			// No top padding: Today sits as far below the traffic lights as they sit
+			// below the window's top.
+			padding = {8, 0, 8, 14},
 			gap = 1,
 			role = .Navigation,
 			label = "Sidebar",
@@ -287,7 +270,6 @@ sidebar :: proc() {
 			h := active || dui.here(ui).hovered
 			icon(.Sun, 15, ACCENT)
 			txt("Today", 13, h ? TEXT : MUTED, .Medium, width = dui.grow())
-			if c := today_count(); c > 0 do txt(fmt.tprintf("%d", c), 11.5, h ? TEXT : MUTED, .Medium)
 		}
 		if dui.interact(ui, ui.last_id).clicked do go_today()
 		dui.gap(ui, 8)
@@ -299,8 +281,7 @@ sidebar :: proc() {
 		}
 		for b in of_kind(.Board) {
 			n := note(b)
-			oc := open_count(b)
-			if c, _, _ := sidebar_row(n.title, {icon = .Board, active = app.screen == .Board && app.board == b, count = oc > 0 ? oc : -1, nid = b}, u64(b)); c do go_board(b)
+			if c, _, _ := sidebar_row(n.title, {icon = .Board, active = app.screen == .Board && app.board == b, nid = b}, u64(b)); c do go_board(b)
 		}
 
 		if section("Notes") do new_page(0)
