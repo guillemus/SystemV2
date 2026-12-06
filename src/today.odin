@@ -898,7 +898,7 @@ composer :: proc() {
 	look := note_look()
 	look.size = 14.5
 	look.color = TEXT
-	look.placeholder = "Write a line. [ ] makes a task, [[ links a note"
+	look.placeholder = ""
 	look.nav = true
 	if dui.box(ui, {width = dui.grow(), padding = {8, 10, 6, 7}}) {
 		f := edit_field(fid, app.composer, look)
