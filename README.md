@@ -7,7 +7,8 @@ Trello-style boards for one person. Native on macOS, drawn with the
 
 - **Boards** show as tiles with a live miniature. Drag to reorder.
 - **A board** is its lists of cards and nothing else. Cards drag between
-  lists, lists drag by their header.
+  lists, lists drag by their header. Double-click the bare board to add a list
+  there.
 - **A card** opens over its board: labels, description, checklist, files,
   comments. Drop images, videos, files or folders on it; they're linked where they lie, not copied.
 - **Search** with ⌘K over cards, comments and file names on every board.

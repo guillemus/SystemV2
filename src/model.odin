@@ -296,9 +296,13 @@ move_board :: proc(b: Board_Id, index: int) {
 	wrote(db.board_set_pos(b, pos_before(ps[:], index)))
 }
 
-new_list :: proc(b: Board_Id, title: string) -> List_Id {
-	pos, err := db.list_pos_end(b)
+// new_list adds a list before the index-th one, at the end by default.
+new_list :: proc(b: Board_Id, title: string, index := max(int)) -> List_Id {
+	end, err := db.list_pos_end(b)
 	check(err)
+	ps := make([dynamic]f32, context.temp_allocator)
+	for x in lists_of(b) do append(&ps, list(x).pos)
+	pos := index < len(ps) ? pos_before(ps[:], index) : end
 	l, create_err := db.list_create(b, title, pos)
 	wrote(create_err)
 	return l

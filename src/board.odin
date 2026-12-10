@@ -25,6 +25,9 @@ board_screen :: proc() {
 	}
 	drop_at = {}
 	lists := lists_of(b)
+	if double_clicked_board() do start_list(lists_before(lists, dui.pointer_pos(ui).x))
+	at := app.adding_list ? min(app.list_at, len(lists)) : -1
+	submit := false
 	max_h := ui.size.y - TOP - RELATED - INSET
 	if dui.scroll(
 		ui,
@@ -41,17 +44,51 @@ board_screen :: proc() {
 	) {
 		res: dui.Reorder
 		if dui.reorder(ui, &res, {dir = .Row, gap = LIST_GAP, align = .Start}, {threshold = 6, free = true}) {
+			// A composer opening or moving pushes the lists aside more slowly than a drag does.
+			slide := app.adding_list ? PART : SLIDE
 			for l, i in lists {
-				if dui.reorder_item(ui, i, {width = dui.fixed(LIST_W), key = u64(l), transition = SLIDE}) {
+				if i == at && list_composer() do submit = true
+				if dui.reorder_item(ui, i, {width = dui.fixed(LIST_W), key = u64(l), transition = slide}) {
 					list_column(l, max_h)
 				}
 			}
+			if at == len(lists) && list_composer() do submit = true
 		}
+		board_nodes[1] = ui.last_id
 		if res.moved && res.from >= 0 && res.from < len(lists) do move_list(lists[res.from], res.to)
-		add_list(b)
+		if !app.adding_list do add_list_button(len(lists))
 	}
+	board_nodes[0] = ui.last_id
 	list_ghost(lists)
 	card_ghost()
+	// Last, as adding a list changes `lists`.
+	if submit {
+		new_list(b, app.draft, app.list_at)
+		app.list_at += 1
+		set_ui(&app.draft, "")
+		edit_set(id("add-list"), "")
+		focus_field(id("add-list"))
+	}
+}
+
+// The board's scroll area and its row of lists, as last drawn: what's under
+// the pointer when it's on neither a list nor anything else.
+@(private = "file")
+board_nodes: [2]Id
+
+@(private = "file")
+double_clicked_board :: proc() -> bool {
+	if !ui.pointer.pressed[.Left] || ui.pointer.clicks != 2 do return false
+	return ui.hot != 0 && (ui.hot == board_nodes[0] || ui.hot == board_nodes[1])
+}
+
+@(private = "file")
+lists_before :: proc(lists: []List_Id, x: f32) -> (n: int) {
+	for l in lists {
+		r := dui.interact(ui, list_ids[l]).rect
+		if x > r.x + r.w / 2 do n += 1
+	}
+	return
 }
 
 // Cards.
@@ -115,6 +152,12 @@ card_tile :: proc(c: Card_Id) -> Id {
 SLIDE :: dui.Transition {
 	properties = {.Position, .Colors, .Shadow, .Shape},
 	position = {duration = 0.09},
+}
+
+@(private = "file")
+PART :: dui.Transition {
+	properties = {.Position, .Colors, .Shadow, .Shape},
+	position = {duration = 0.17, ease = dui.EASE_OUT},
 }
 
 @(private = "file")
@@ -339,42 +382,52 @@ card_composer :: proc(l: List_Id) {
 	}
 }
 
+start_list :: proc(at: int) {
+	app.adding_list, app.adding_card = true, 0
+	app.list_at = at
+	app.list_opened += 1
+	set_ui(&app.draft, "")
+	focus_field(id("add-list"))
+}
+
 @(private = "file")
-add_list :: proc(b: Board_Id) {
-	if !app.adding_list {
-		if dui.row(
-			ui,
-			{
-				width = dui.fixed(LIST_W),
-				height = dui.fixed(44),
-				padding = {INSET, 0, INSET, 0},
-				gap = TIGHT,
-				align = .Center,
-				radius = 12,
-				border = INPUT,
-				border_width = 1,
-				border_style = .Dashed,
-				hover = {fill = MUTED_BG},
-				clickable = true,
-				cursor = .Pointer,
-				role = .Button,
-				label = "Add a list",
-			},
-		) {
-			c := hover_c(dui.here(ui).hovered)
-			icon(.Plus, 14, c)
-			txt("Add a list", 13.5, c)
-		}
-		if dui.interact(ui, ui.last_id).clicked {
-			app.adding_list, app.adding_card = true, 0
-			set_ui(&app.draft, "")
-			focus_field(id("add-list"))
-		}
-		return
-	}
-	if dui.column(
+add_list_button :: proc(end: int) {
+	if dui.row(
 		ui,
 		{
+			width = dui.fixed(LIST_W),
+			height = dui.fixed(44),
+			padding = {INSET, 0, INSET, 0},
+			gap = TIGHT,
+			align = .Center,
+			radius = 12,
+			border = INPUT,
+			border_width = 1,
+			border_style = .Dashed,
+			hover = {fill = MUTED_BG},
+			clickable = true,
+			cursor = .Pointer,
+			role = .Button,
+			label = "Add a list",
+		},
+	) {
+		c := hover_c(dui.here(ui).hovered)
+		icon(.Plus, 14, c)
+		txt("Add a list", 13.5, c)
+	}
+	if dui.interact(ui, ui.last_id).clicked do start_list(end)
+}
+
+// The new list's name field, standing where the list will go. It fades in
+// under the lists still sliding out of its way.
+@(private = "file")
+list_composer :: proc() -> (submit: bool) {
+	if dui.presence(
+		ui,
+		true,
+		{
+			timing = {duration = 0.12},
+			key = u64(app.list_opened),
 			width = dui.fixed(LIST_W),
 			padding = dui.all(TIGHT),
 			radius = 12,
@@ -383,19 +436,14 @@ add_list :: proc(b: Board_Id) {
 			border_width = 1,
 		},
 	) {
-		fid := id("add-list")
-		add, cancel := composer(fid, "Add list")
-		if add && app.draft != "" {
-			new_list(b, app.draft)
-			set_ui(&app.draft, "")
-			edit_set(fid, "")
-			focus_field(fid)
-		}
+		add, cancel := composer(id("add-list"), "Add list")
+		submit = add && app.draft != ""
 		if cancel {
 			app.adding_list = false
 			blur_field()
 		}
 	}
+	return
 }
 
 // composer is the field of what's being added, with its button and ×.

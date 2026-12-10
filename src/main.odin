@@ -33,6 +33,8 @@ App :: struct {
 	list_rename:  List_Id,
 	adding_card:  List_Id,
 	adding_list:  bool,
+	list_at:      int, // where among the lists the new one goes
+	list_opened:  int, // so each opening of its composer fades in again
 	draft:        string, // what's typed in the open composer
 	adding_item:  bool,
 	item_editing: int,
@@ -165,6 +167,7 @@ main :: proc() {
 		own_fonts = true,
 		gpu_setup = load_fonts,
 		custom_titlebar = true,
+		drawn_menus = true,
 		maximize = true,
 		poll = proc(_: ^dui.UI, _: rawptr) -> bool {return cli_serve_waiting()},
 		poll_every = 1,
