@@ -32,6 +32,8 @@ App :: struct {
 	renaming:     Board_Id,
 	list_rename:  List_Id,
 	adding_card:  List_Id,
+	card_at:      int, // where among the list’s cards the new one goes
+	card_opened:  int, // so each opening of its composer fades in again
 	adding_list:  bool,
 	list_at:      int, // where among the lists the new one goes
 	list_opened:  int, // so each opening of its composer fades in again

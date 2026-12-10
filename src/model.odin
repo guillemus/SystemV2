@@ -314,9 +314,15 @@ move_list :: proc(l: List_Id, index: int) {
 	wrote(db.list_set_pos(l, pos_before(ps[:], index)))
 }
 
-new_card :: proc(l: List_Id, title: string) -> Card_Id {
+// new_card adds a card before the index-th of list l, or at its end.
+new_card :: proc(l: List_Id, title: string, index := -1) -> Card_Id {
 	pos, err := db.card_pos_end(l)
 	check(err)
+	if index >= 0 {
+		ps := make([dynamic]f32, context.temp_allocator)
+		for x in cards_of(l) do append(&ps, card(x).pos)
+		pos = pos_before(ps[:], index)
+	}
 	check(db.begin())
 	c, create_err := db.card_create(l, title, pos, now())
 	wrote(create_err)

@@ -5,7 +5,7 @@ import "libs:dui"
 
 // A board: its lists of cards side by side, nothing else on screen. Cards
 // drag between lists, lists drag by their header, and a card opens over the
-// board when clicked.
+// board when clicked. Click between two cards to add one there.
 
 LIST_W :: 280
 LIST_GAP :: RELATED
@@ -117,8 +117,92 @@ drop_at: struct {
 	index: int,
 }
 
+// The gap last under the pointer, where the plus button sits.
 @(private = "file")
-card_tile :: proc(c: Card_Id) -> Id {
+Gap :: struct {
+	list:  List_Id,
+	index: int,
+	id:    Id,
+}
+
+@(private = "file")
+gap_at: Gap
+
+// It waits a moment, so crossing the list does not flash lines.
+@(private = "file")
+gap_timing :: proc(on: bool) -> dui.Timing {
+	return on ? {duration = 0.06, delay = 0.03} : {duration = 0.04}
+}
+
+// The button as last drawn: the gap counts as hovered while the pointer is on it.
+@(private = "file")
+plus_id: Id
+
+// card_gap is the space before the index-th card. Hovering it offers a new card there.
+@(private = "file")
+card_gap :: proc(l: List_Id, index: int, key: u64, offer: bool) {
+	if dui.column(
+		ui,
+		{width = dui.grow(), height = dui.fixed(TIGHT), justify = .Center, clickable = offer, cursor = offer ? .Pointer : .Default, key = key},
+	) {
+		gap := dui.here(ui)
+		if offer && gap.hovered do gap_at = {l, index, gap.id}
+		on := offer && (gap.hovered || gap_at.id == gap.id && dui.interact(ui, plus_id).hovered)
+		if dui.presence(ui, on, {timing = gap_timing(on), width = dui.grow(), height = dui.fixed(1)}) {
+			dui.leaf(ui, {width = dui.grow(), height = dui.fixed(1), border = MUTED, border_width = 1, border_style = .Dashed})
+		}
+	}
+	if offer && dui.interact(ui, ui.last_id).clicked do start_card(l, index)
+}
+
+// gap_button is the plus over the hovered gap. It is drawn after the cards, so it lies on top
+// of them without moving any.
+@(private = "file")
+gap_button :: proc(l: List_Id, offer: bool) {
+	if gap_at.list != l do return
+	on := offer && (dui.interact(ui, gap_at.id).hovered || dui.interact(ui, plus_id).hovered)
+	gap, col := dui.interact(ui, gap_at.id).rect, dui.interact(ui, list_ids[l]).rect
+	if dui.presence(
+		ui,
+		on,
+		{
+			timing = gap_timing(on),
+			position = .Absolute,
+			anchor = {0.5, 0},
+			pivot = {0.5, 0.5},
+			offset = {0, gap.y + gap.h / 2 - col.y},
+		},
+	) {
+		if dui.box(
+			ui,
+			{
+				width = dui.fixed(28),
+				height = dui.fixed(20),
+				align = .Center,
+				justify = .Center,
+				radius = 6,
+				fill = SECONDARY,
+				border = INPUT,
+				border_width = 1,
+				hover = {fill = INPUT},
+				clickable = true,
+				cursor = .Pointer,
+				role = .Button,
+				label = "Add a card here",
+			},
+		) {
+			icon(.Plus, 12, FG, 2.2)
+		}
+		plus_id = ui.last_id
+		if dui.interact(ui, plus_id).clicked {
+			start_card(l, gap_at.index)
+			gap_at = {}
+		}
+	}
+}
+
+@(private = "file")
+card_tile :: proc(c: Card_Id, slide: dui.Transition) -> Id {
 	mid := id("card-menu", int(c))
 	sel := selected(.Card, int(c))
 	held := sel || dui.menu_open(ui, mid) || app.labels_for == c
@@ -138,7 +222,7 @@ card_tile :: proc(c: Card_Id) -> Id {
 			role = .Button,
 			label = untitled(card(c).title),
 			key = u64(c),
-			transition = SLIDE,
+			transition = slide,
 		},
 	) {
 		card_face(c)
@@ -281,7 +365,6 @@ list_column :: proc(l: List_Id, max_h: f32) {
 			width = dui.grow(),
 			height = dui.fit(0, max_h),
 			padding = dui.all(TIGHT),
-			gap = TIGHT,
 			radius = 12,
 			fill = MUTED_BG,
 			border = sel || target >= 0 ? RING : BORDER,
@@ -291,22 +374,41 @@ list_column :: proc(l: List_Id, max_h: f32) {
 		},
 	) {
 		list_head(l)
-		if dui.scroll(ui, {width = dui.grow(), height = dui.fit(0, max_h - 100), gap = TIGHT, key = u64(l)}) {
+		// The space around the cards is card_gaps, so the column and scroll have none.
+		composing := app.adding_card == l
+		slide := composing ? PART : SLIDE
+		if dui.scroll(ui, {width = dui.grow(), height = dui.fit(0, max_h - 84), key = u64(l)}) {
 			k := 0
 			for c in cards {
 				if dragging && c == drag.card do continue
-				if k == target do drop_slot(drag.card)
+				if k == target {
+					card_gap(l, k, 0xd5107, !dragging)
+					drop_slot(drag.card)
+				}
+				if composing && k == app.card_at {
+					card_gap(l, k, 0xc09905e, false)
+					card_composer(l)
+				}
+				card_gap(l, k, u64(c), !dragging)
 				k += 1
-				card_ids[c] = card_tile(c)
+				card_ids[c] = card_tile(c, slide)
 			}
-			if target >= k do drop_slot(drag.card)
-			if app.adding_card == l do card_composer(l)
+			if target >= k {
+				card_gap(l, k, 0xd5107, !dragging)
+				drop_slot(drag.card)
+			}
+			if composing && app.card_at >= k {
+				card_gap(l, k, 0xc09905e, false)
+				card_composer(l)
+			}
+			card_gap(l, k, 0, !dragging)
 		}
 		if app.adding_card != l {
 			on := selected(.Add_Card, int(l))
 			if add_row("Add a card", ring = on) do start_card(l)
 			show_selected(on)
 		}
+		gap_button(l, !dragging)
 	}
 	list_ids[l] = ui.last_id
 	show_selected(sel)
@@ -387,8 +489,11 @@ drop_slot :: proc(c: Card_Id) {
 
 // Composers: a field with its button, open until Escape or ×.
 
-start_card :: proc(l: List_Id) {
+// start_card opens the composer before the index-th card of l, or at the end.
+start_card :: proc(l: List_Id, index := -1) {
 	app.adding_card, app.adding_list = l, false
+	app.card_at = index < 0 ? len(cards_of(l)) : index
+	app.card_opened += 1
 	set_ui(&app.draft, "")
 	focus_field(id("add-card", int(l)))
 }
@@ -396,9 +501,14 @@ start_card :: proc(l: List_Id) {
 @(private = "file")
 card_composer :: proc(l: List_Id) {
 	fid := id("add-card", int(l))
-	add, cancel := composer(fid, "Add card")
+	add, cancel: bool
+	// A gap of its own below it, and it fades in as the cards under it make room.
+	if dui.presence(ui, true, {timing = {duration = 0.17}, key = u64(app.card_opened), width = dui.grow()}) {
+		add, cancel = composer(fid, "Add card")
+	}
 	if add && app.draft != "" {
-		new_card(l, app.draft)
+		new_card(l, app.draft, app.card_at)
+		app.card_at += 1
 		set_ui(&app.draft, "")
 		edit_set(fid, "")
 		focus_field(fid)
