@@ -4,7 +4,7 @@ import "core:strings"
 import "libs:dui"
 
 // A card opens as a sheet over its board: title, labels, description,
-// checklist, files and comments. Files dropped anywhere on it are attached.
+// checklist, files and comments. Files dropped or pasted anywhere on it are attached.
 
 SHEET_W :: 720
 

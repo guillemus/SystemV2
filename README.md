@@ -10,7 +10,9 @@ Trello-style boards for one person. Native on macOS, drawn with the
   lists, lists drag by their header. Double-click the bare board to add a list
   there, or a list's title to rename it.
 - **A card** opens over its board: labels, description, checklist, files,
-  comments. Drop images, videos, files or folders on it; they're linked where they lie, not copied.
+  comments. Drop images, videos, files or folders on it, or paste them with ⌘V; they're linked where
+  they lie, not copied. A pasted image that isn't a file is saved in the app's folder. The first
+  image becomes the cover.
 - **Search** with ⌘K over cards, comments and file names on every board.
 - **Archived** keeps boards, lists and cards put away, to restore or delete.
 
@@ -66,6 +68,7 @@ themselves.
 | H J K L | Move the selection |
 | Enter | Go into it: a board, a list, a card, a field |
 | ⌘K | Search |
+| ⌘V | Attach the copied image or files to the open card |
 | ⌘Z | Undo: typing in the current field first, then any earlier change |
 | ⇧⌘Z or ⌘Y | Redo |
 | Esc | Back out: typing, the card, the list, the board; closes search and menus |

@@ -3,12 +3,14 @@ package systemv2
 import "app:db"
 import "core:fmt"
 import "core:hash"
+import "core:log"
 import "core:os"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 import "libs:dui"
 
 // Files on a card are linked where they lie. Images and videos show; the
@@ -25,7 +27,7 @@ ext_in :: proc(path: string, exts: []string) -> bool {
 	return false
 }
 
-// attach links the file at path to card c.
+// attach links the file at path to card c. A card's first image becomes its cover.
 attach :: proc(c: Card_Id, raw: string) -> (id: int) {
 	path := strings.trim_right(raw, "/")
 	fi, err := os.stat(path, context.temp_allocator)
@@ -51,12 +53,48 @@ attach :: proc(c: Card_Id, raw: string) -> (id: int) {
 	case:
 		f.size = fi.size
 	}
+	first_image := f.kind == .Image && card(c).cover == 0
+	if first_image do for i in files_of(c) do if file(i).kind == .Image do first_image = false
 	made, err2 := db.file_create(f)
 	id = made
 	check(err2)
 	changed()
+	if first_image && id != 0 do set_card_cover(c, id)
 	if f.kind == .Video && id != 0 do probe_video(id)
 	return
+}
+
+// paste_keys attaches what's on the clipboard to the open card on ⌘V: files copied in Finder,
+// else an image. Text is left to the field being typed in.
+paste_keys :: proc() {
+	if app.card == 0 || app.search || app.viewer != 0 do return
+	for &e in ui.events {
+		if e.kind != .Key || e.handled || e.key != .V || e.mods != {.Cmd} do continue
+		paths := dui.clipboard_files(ui)
+		if len(paths) == 0 && .Paste in dui.edit_commands(ui) do return
+		e.handled = true
+		for p in paths do attach(app.card, p)
+		if len(paths) == 0 do paste_image(app.card)
+		// A step of its own, not part of what was being typed.
+		history_commit(typing = false)
+		return
+	}
+}
+
+// A pasted image has no file to link, so it's saved in the app's folder. It stays there when
+// taken off its card, for undo.
+@(private = "file")
+paste_image :: proc(c: Card_Id) {
+	bytes, mime := dui.clipboard_image(ui)
+	if len(bytes) == 0 do return
+	dir := fmt.tprintf("%s/pasted/%d", db.app_dir(), time.to_unix_nanoseconds(time.now()))
+	path := fmt.tprintf("%s/image.%s", dir, strings.trim_prefix(mime, "image/"))
+	os.make_directory_all(dir)
+	if err := os.write_entire_file(path, bytes); err != nil {
+		log.warnf("saving the pasted image: %v", err)
+		return
+	}
+	attach(c, path)
 }
 
 // file_meta is the line under a file's name: "Image · 1440×900 · 2h ago".
