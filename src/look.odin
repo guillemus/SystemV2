@@ -432,7 +432,7 @@ add_row :: proc(label: string, height: f32 = 32, key: u64 = 0, loc := #caller_lo
 		loc,
 	) {
 		c := hover_c(dui.here(ui).hovered)
-		icon(.Plus, 14, c)
+		if dui.box(ui, {width = dui.fixed(16), align = .Center}) do icon(.Plus, 14, c)
 		txt(label, 13, c)
 	}
 	return dui.interact(ui, ui.last_id).clicked

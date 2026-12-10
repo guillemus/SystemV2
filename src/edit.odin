@@ -14,6 +14,7 @@ Ed_Look :: struct {
 	lh:          f32,
 	placeholder: string,
 	multiline:   bool, // Enter makes a new line; ⌘Enter submits
+	rows:        int, // lines of room it has before any more are typed
 	width:       dui.Size,
 }
 
@@ -143,7 +144,7 @@ edit_field :: proc(fid: Id, text: string, look: Ed_Look, loc := #caller_location
 		&fb.b,
 		{
 			id = fid,
-			rows = 1,
+			rows = max(look.rows, 1),
 			max_rows = 1 << 20,
 			borderless = true,
 			style = &st,

@@ -8,6 +8,13 @@ import "libs:dui"
 
 SHEET_W :: 720
 
+// A sent comment fades in at its place while the older ones move down. The
+// slide is mostly done before the comment shows, so they don't cross.
+@(private = "file")
+SEND :: dui.Timing{duration = 0.18, ease = dui.LINEAR}
+@(private = "file")
+SLIDE :: dui.Timing{duration = 0.18, ease = dui.EASE_OUT}
+
 // What's under a section heading starts where the heading's text does.
 @(private = "file")
 HEAD_ICON :: 16
@@ -202,7 +209,7 @@ sheet_description :: proc(c: Card_Id) {
 			f := edit_field(
 				id("card-desc", int(c)),
 				n.body,
-				{size = 14, color = FG, lh = 1.55, multiline = true, placeholder = "Add a description"},
+				{size = 14, color = FG, lh = 1.55, multiline = true, rows = 3, placeholder = "Add a description"},
 			)
 			if f.changed do set_text(&n.body, strings.trim_space(f.text) == "" ? "" : f.text)
 			if f.submitted || f.cancelled do blur_field()
@@ -212,9 +219,12 @@ sheet_description :: proc(c: Card_Id) {
 
 @(private = "file")
 sheet_checklist :: proc(c: Card_Id) {
-	if dui.column(ui, {width = dui.grow(), gap = FUSED}) {
+	if dui.column(ui, {width = dui.grow(), gap = RELATED}) {
 		if dui.row(ui, {width = dui.grow(), gap = TIGHT, align = .Center}) do section_head(.Checklist, "Checklist")
-		if dui.column(ui, {width = dui.grow(), padding = {INDENT - TIGHT, 0, 0, 0}}) {
+		// Rows reach TIGHT left of the sheet's content, so their padding leaves
+		// checkboxes and the plus in the headings' icon column.
+		rows := dui.Box{width = dui.fixed(SHEET_W - 2 * SECTION + TIGHT), translate = {-TIGHT, 0}}
+		if dui.column(ui, rows) {
 			items := items_of(c)
 			res: dui.Reorder
 			if dui.reorder(ui, &res, {width = dui.grow()}, {threshold = 6}) {
@@ -226,17 +236,21 @@ sheet_checklist :: proc(c: Card_Id) {
 
 			fid := id("add-item", int(c))
 			if app.adding_item {
-				if dui.box(
+				if dui.row(
 					ui,
 					{
 						width = dui.grow(),
-						padding = dui.all(TIGHT),
+						height = dui.fixed(32),
+						padding = {TIGHT, 0, TIGHT, 0},
+						gap = TIGHT,
+						align = .Center,
 						radius = 7,
 						fill = CARD,
 						border = RING,
 						border_width = 1,
 					},
 				) {
+					if dui.box(ui, {width = dui.fixed(HEAD_ICON), align = .Center}) do icon(.Plus, 14, MUTED)
 					f := edit_field(fid, app.draft, {size = 13.5, color = FG})
 					if f.changed do set_ui(&app.draft, f.text)
 					if f.submitted && strings.trim_space(app.draft) != "" {
@@ -295,7 +309,7 @@ check_item :: proc(it: int) {
 
 @(private = "file")
 sheet_files :: proc(c: Card_Id) {
-	if dui.column(ui, {width = dui.grow(), gap = FUSED}) {
+	if dui.column(ui, {width = dui.grow(), gap = RELATED}) {
 		if dui.row(ui, {width = dui.grow(), gap = TIGHT, align = .Center}) {
 			section_head(.Clip, "Attachments")
 			if button("Add", Icon.Plus).clicked do dui.show_file_panel(ui, {kind = .Open, multiple = true})
@@ -419,6 +433,12 @@ sheet_comments :: proc(c: Card_Id) {
 		if dui.row(ui, {width = dui.grow(), gap = TIGHT, align = .Center}) do section_head(.Comment, "Comments")
 		if dui.column(ui, {width = dui.grow(), padding = {INDENT, 0, 0, 0}, gap = RELATED}) {
 			fid := id("comment", int(c))
+			// How far the sent comment is: 1 once it's done.
+			sent: f32 = 1
+			if app.comment_sent != 0 {
+				sent = dui.presence_value(ui, id("comment-sent", app.comment_sent), true, SEND)
+				if sent >= 1 do app.comment_sent = 0
+			}
 			if dui.box(
 				ui,
 				{
@@ -439,19 +459,31 @@ sheet_comments :: proc(c: Card_Id) {
 				if f.submitted && strings.trim_space(app.comment) != "" {
 					add_comment(c, strings.trim_space(app.comment))
 					set_ui(&app.comment, "")
+					app.comment_sent = len(db.events) - 1
 					edit_set(fid, "")
 				}
 				if f.cancelled do blur_field()
 			}
-			for e in events_of(c) do if db.events[e].kind == .Comment do comment(e)
+			for e in events_of(c) do if db.events[e].kind == .Comment do comment(e, sent)
 		}
 	}
 }
 
 @(private = "file")
-comment :: proc(e: int) {
+comment :: proc(e: int, sent: f32) {
 	ev := &db.events[e]
-	if dui.column(ui, {width = dui.grow(), gap = FUSED, key = u64(e)}) {
+	arriving := app.comment_sent == e
+	if dui.column(
+		ui,
+		{
+			width = dui.grow(),
+			gap = FUSED,
+			key = u64(e),
+			opacity = arriving ? max((sent - 0.4) / 0.6, dui.MIN_OPACITY) : 1,
+			// The one arriving appears in place, without sliding.
+			transition = arriving ? {} : {timing = SLIDE, properties = {.Position}},
+		},
+	) {
 		txt(ago(ev.at), 12, MUTED)
 		fid := id("comment-edit", e)
 		editing := app.comment_edit == e

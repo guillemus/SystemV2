@@ -40,6 +40,7 @@ App :: struct {
 	item_editing: int,
 	comment:      string,
 	comment_edit: int,
+	comment_sent: int, // still on its way from the composer
 	file_rename:  int,
 	labels_for:   Card_Id, // whose label picker is open
 	labels_at:    Rect,
@@ -110,7 +111,7 @@ close_card :: proc() {
 }
 
 close_card_edits :: proc() {
-	app.adding_item, app.item_editing, app.comment_edit, app.file_rename = false, 0, 0, 0
+	app.adding_item, app.item_editing, app.comment_edit, app.file_rename, app.comment_sent = false, 0, 0, 0, 0
 	app.labels_for, app.label_edit = 0, 0
 }
 
