@@ -8,7 +8,7 @@ import "libs:dui"
 // board when clicked.
 
 LIST_W :: 280
-LIST_GAP :: 12
+LIST_GAP :: RELATED
 
 // What a dragged card or list leans by, in radians: about 4°, as Trello does.
 TILT :: 0.07
@@ -25,14 +25,14 @@ board_screen :: proc() {
 	}
 	drop_at = {}
 	lists := lists_of(b)
-	max_h := ui.size.y - TOP - 12 - 20
+	max_h := ui.size.y - TOP - RELATED - INSET
 	if dui.scroll(
 		ui,
 		{
 			dir = .Row,
 			width = dui.grow(),
 			height = dui.grow(),
-			padding = {20, 12, 20, 20},
+			padding = {INSET, RELATED, INSET, INSET},
 			gap = LIST_GAP,
 			align = .Start,
 			key = u64(b),
@@ -123,17 +123,17 @@ card_face :: proc(c: Card_Id) {
 	if cover := cover_of(c); cover != "" {
 		if dui.box(ui, {width = dui.grow(), height = dui.fixed(120), image = cover, fit = .Cover}) {}
 	}
-	if dui.column(ui, {width = dui.grow(), padding = {12, 10, 12, 11}, gap = 8}) {
+	if dui.column(ui, {width = dui.grow(), padding = dui.all(RELATED), gap = TIGHT}) {
 		ls := card_labels(c)
 		if len(ls) > 0 {
-			if dui.row(ui, {width = dui.grow(), wrap = true, gap = 4, row_gap = 4}) {
+			if dui.row(ui, {width = dui.grow(), wrap = true, gap = TIGHT, row_gap = TIGHT}) {
 				for lb in ls do label_chip(label(lb).name, label(lb).tint, u64(lb))
 			}
 		}
 		txt(untitled(n.title), 14, FG, .Medium, 1.35, width = dui.grow(), wrap = true)
 		k := card_counts(c)
 		if n.body != "" || k.items > 0 || k.comments > 0 || k.files > 0 {
-			if dui.row(ui, {gap = 10, align = .Center}) {
+			if dui.row(ui, {gap = RELATED, align = .Center}) {
 				if n.body != "" do badge(.Text, "")
 				if k.items > 0 do badge(.Checklist, fmt.tprintf("%d/%d", k.done, k.items))
 				if k.comments > 0 do badge(.Comment, fmt.tprintf("%d", k.comments))
@@ -170,15 +170,15 @@ list_ghost :: proc(lists: []List_Id) {
 	if !dragging || held.index < 0 || held.index >= len(lists) do return
 	l := lists[held.index]
 	preview := dui.Drag_Preview {
-		box = {dir = .Column, padding = dui.all(8), gap = 8, radius = 12, fill = MUTED_BG, border = BORDER, border_width = 1, clip = true},
+		box = {dir = .Column, padding = dui.all(TIGHT), gap = TIGHT, radius = 12, fill = MUTED_BG, border = BORDER, border_width = 1, clip = true},
 		lift = LIFT,
 	}
 	if dui.drag_preview(ui, preview) {
-		if dui.row(ui, {width = dui.grow(), height = dui.fixed(30), padding = {6, 0, 2, 0}, align = .Center}) {
+		if dui.row(ui, {width = dui.grow(), height = dui.fixed(30), padding = {RELATED, 0, 0, 0}, align = .Center}) {
 			txt(untitled(list(l).title), 13.5, FG, .Semibold, width = dui.grow())
 			if dui.box(ui, {width = dui.fixed(26), height = dui.fixed(26), align = .Center, justify = .Center}) do icon(.Dots, 14, MUTED)
 		}
-		if dui.column(ui, {width = dui.grow(), height = dui.grow(), gap = 8, clip = true}) {
+		if dui.column(ui, {width = dui.grow(), height = dui.grow(), gap = TIGHT, clip = true}) {
 			for c in cards_of(l) {
 				if dui.column(ui, {width = dui.grow(), radius = 8, fill = CARD, border = BORDER, border_width = 1, shadow = {color = {0, 0, 0, 90}, offset = {0, 1}}, clip = true}) do card_face(c)
 			}
@@ -220,8 +220,8 @@ list_column :: proc(l: List_Id, max_h: f32) {
 	{
 		width        = dui.grow(),
 		height       = dui.fit(0, max_h),
-		padding      = dui.all(8),
-		gap          = 8,
+		padding      = dui.all(TIGHT),
+		gap          = TIGHT,
 		radius       = 12,
 		fill         = MUTED_BG,
 		border       = target >= 0 ? RING : BORDER,
@@ -231,7 +231,7 @@ list_column :: proc(l: List_Id, max_h: f32) {
 	},
 	) {
 		list_head(l)
-		if dui.scroll(ui, {width = dui.grow(), height = dui.fit(0, max_h - 100), gap = 8, key = u64(l)}) {
+		if dui.scroll(ui, {width = dui.grow(), height = dui.fit(0, max_h - 100), gap = TIGHT, key = u64(l)}) {
 			k := 0
 			for c in cards {
 				if dragging && c == drag.card do continue
@@ -255,7 +255,7 @@ list_head :: proc(l: List_Id) {
 	fid := id("list-name", int(l))
 	if dui.row(
 		ui,
-		{width = dui.grow(), height = dui.fixed(30), padding = {6, 0, 2, 0}, gap = 8, align = .Center, cursor = .Grab},
+		{width = dui.grow(), height = dui.fixed(30), padding = {RELATED, 0, 0, 0}, gap = TIGHT, align = .Center, cursor = .Grab},
 	) {
 		if app.list_rename == l {
 			f := edit_field(fid, n.title, {size = 13.5, color = FG, w = .Semibold})
@@ -331,8 +331,8 @@ add_list :: proc(b: Board_Id) {
 			{
 				width = dui.fixed(LIST_W),
 				height = dui.fixed(44),
-				padding = {16, 0, 16, 0},
-				gap = 8,
+				padding = {INSET, 0, INSET, 0},
+				gap = TIGHT,
 				align = .Center,
 				radius = 12,
 				border = INPUT,
@@ -360,7 +360,7 @@ add_list :: proc(b: Board_Id) {
 		ui,
 		{
 			width = dui.fixed(LIST_W),
-			padding = dui.all(8),
+			padding = dui.all(TIGHT),
 			radius = 12,
 			fill = MUTED_BG,
 			border = BORDER,
@@ -384,17 +384,17 @@ add_list :: proc(b: Board_Id) {
 
 // composer is the field of what's being added, with its button and ×.
 composer :: proc(fid: Id, verb: string) -> (add, cancel: bool) {
-	if dui.column(ui, {width = dui.grow(), gap = 8}) {
+	if dui.column(ui, {width = dui.grow(), gap = TIGHT}) {
 		if dui.box(
 			ui,
-			{width = dui.grow(), padding = {12, 9, 12, 9}, radius = 8, fill = CARD, border = RING, border_width = 1},
+			{width = dui.grow(), padding = {RELATED, TIGHT, RELATED, TIGHT}, radius = 8, fill = CARD, border = RING, border_width = 1},
 		) {
 			f := edit_field(fid, app.draft, {size = 14, color = FG, lh = 1.35})
 			if f.changed do set_ui(&app.draft, f.text)
 			add = f.submitted
 			cancel = f.cancelled
 		}
-		if dui.row(ui, {gap = 8, align = .Center}) {
+		if dui.row(ui, {gap = TIGHT, align = .Center}) {
 			if button(verb, primary = true).clicked do add = true
 			if icon_button(.X, 30, "Cancel").clicked do cancel = true
 		}

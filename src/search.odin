@@ -69,7 +69,7 @@ search_palette :: proc() {
 		height    = dui.grow(),
 		fill      = {0, 0, 0, u8(153 * t)},
 		align     = .Center,
-		padding   = {0, 96, 0, 40},
+		padding   = {0, 96, 0, SECTION},
 		clickable = app.search,
 		label     = "Close search",
 	}
@@ -100,8 +100,8 @@ search_palette :: proc() {
 			{
 				width = dui.grow(),
 				height = dui.fixed(54),
-				padding = {18, 0, 12, 0},
-				gap = 12,
+				padding = {INSET, 0, RELATED, 0},
+				gap = RELATED,
 				align = .Center,
 				border = BORDER,
 				border_width = 1,
@@ -130,7 +130,7 @@ search_palette :: proc() {
 			}
 			return
 		}
-		if dui.scroll(ui, {width = dui.grow(), height = dui.fit(0, ui.size.y - 260), padding = {12, 4, 12, 10}}) {
+		if dui.scroll(ui, {width = dui.grow(), height = dui.fit(0, ui.size.y - 260), padding = {TIGHT, 0, TIGHT, TIGHT}}) {
 			at := 0
 			for g in found.groups {
 				section_label(g.name)
@@ -150,8 +150,8 @@ hit_row :: proc(h: Hit, at: int) {
 		ui,
 		{
 			width = dui.grow(),
-			padding = {12, 9, 12, 9},
-			gap = 12,
+			padding = dui.all(TIGHT),
+			gap = RELATED,
 			align = .Center,
 			radius = 8,
 			fill = active ? ACCENT : {},
@@ -163,7 +163,7 @@ hit_row :: proc(h: Hit, at: int) {
 		},
 	) {
 		icon(h.icon, 14, MUTED)
-		if dui.column(ui, {width = dui.grow(), gap = 3}) {
+		if dui.column(ui, {width = dui.grow(), gap = FUSED}) {
 			txt(h.title, 13.5, FG, .Medium, width = dui.grow())
 			txt(h.path, 12, MUTED, width = dui.grow())
 		}

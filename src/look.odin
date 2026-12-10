@@ -13,6 +13,14 @@ Vec2 :: dui.Vec2
 Rect :: dui.Rect
 Id :: dui.Id
 
+// Spacing says how related two things are: the closer, the more they read as
+// one. Gaps and paddings use these and nothing else.
+FUSED :: 4 // a name and its detail, an icon and its count
+TIGHT :: 8 // parts of one thing
+RELATED :: 12 // things in one group
+INSET :: 16 // from the edge of a screen or panel to what's in it
+SECTION :: 32 // separate groups
+
 BG :: Color{0x0a, 0x0a, 0x0a, 255}
 MUTED_BG :: Color{0x10, 0x10, 0x10, 255}
 CARD :: Color{0x14, 0x14, 0x14, 255}
@@ -165,13 +173,13 @@ styles :: proc() -> dui.Styles {
 		border_width = 1,
 		radius       = 10,
 		shadow       = POP_SHADOW,
-		padding      = dui.all(6),
+		padding      = dui.all(FUSED),
 	}
 	m.min_width = 200
 	m.item_height = 30
-	m.item_padding = {8, 0, 8, 0}
+	m.item_padding = {TIGHT, 0, TIGHT, 0}
 	m.item_radius = 6
-	m.item_gap = 10
+	m.item_gap = TIGHT
 	m.item_text = ts(13, SECONDARY_FG)
 	m.highlight = ACCENT
 	m.danger = SECONDARY_FG
@@ -210,7 +218,6 @@ Icon :: enum u8 {
 	Text,
 	Checklist,
 	X,
-	Move,
 	Archive,
 	Clip,
 	Image,
@@ -237,7 +244,6 @@ ICONS := [Icon]string {
 	.Text      = `<path d="M4 6h16M4 12h16M4 18h10"/>`,
 	.Checklist = `<path d="m3 7 2 2 4-4M3 17l2 2 4-4M13 7h8M13 17h8"/>`,
 	.X         = `<path d="M6 6l12 12M18 6 6 18"/>`,
-	.Move      = `<path d="M5 12h14M13 6l6 6-6 6"/>`,
 	.Archive   = `<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>`,
 	.Clip      = `<path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/>`,
 	.Image     = `<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>`,
@@ -340,8 +346,8 @@ button :: proc(
 		ui,
 		{
 			height = dui.fixed(30),
-			padding = {12, 0, 12, 0},
-			gap = 7,
+			padding = {RELATED, 0, RELATED, 0},
+			gap = TIGHT,
 			align = .Center,
 			radius = 7,
 			fill = fill,
@@ -363,14 +369,14 @@ button :: proc(
 
 // label_chip is a card's label: its name on its colour.
 label_chip :: proc(name: string, tint: Tint, key: u64 = 0, loc := #caller_location) {
-	if dui.box(ui, {padding = {8, 4, 8, 4}, radius = 4, fill = TINTS[tint], key = key}, loc) {
+	if dui.box(ui, {padding = {TIGHT, FUSED, TIGHT, FUSED}, radius = 4, fill = TINTS[tint], key = key}, loc) {
 		txt(name, 11, BG, .Semibold, 1)
 	}
 }
 
 // badge is an icon and a count under a card's title.
 badge :: proc(ic: Icon, text: string, key: u64 = 0, loc := #caller_location) {
-	if dui.row(ui, {gap = 4, align = .Center, key = key}, loc) {
+	if dui.row(ui, {gap = FUSED, align = .Center, key = key}, loc) {
 		icon(ic, 14, MUTED)
 		if text != "" do txt(text, 12, MUTED)
 	}
@@ -402,7 +408,7 @@ checkbox :: proc(on: bool, key: u64 = 0, loc := #caller_location) -> bool {
 
 // key_hint is a key cap, as in the search pill.
 key_hint :: proc(label: string) {
-	if dui.box(ui, {padding = {5, 2, 5, 2}, radius = 4, fill = SECONDARY}) do txt(label, 11, MUTED, .Medium, 1.2)
+	if dui.box(ui, {padding = {FUSED, FUSED, FUSED, FUSED}, radius = 4, fill = SECONDARY}) do txt(label, 11, MUTED, .Medium, 1.2)
 }
 
 // add_row is a quiet "+ label" row.
@@ -412,8 +418,8 @@ add_row :: proc(label: string, height: f32 = 32, key: u64 = 0, loc := #caller_lo
 		{
 			width = dui.grow(),
 			height = dui.fixed(height),
-			padding = {8, 0, 8, 0},
-			gap = 8,
+			padding = {TIGHT, 0, TIGHT, 0},
+			gap = TIGHT,
 			align = .Center,
 			radius = 7,
 			hover = {fill = with_alpha(ACCENT, 0.6)},
@@ -434,7 +440,7 @@ add_row :: proc(label: string, height: f32 = 32, key: u64 = 0, loc := #caller_lo
 
 // section_label is an uppercase group heading, as search has.
 section_label :: proc(label: string) {
-	if dui.box(ui, {padding = {12, 10, 12, 4}}) do txt(strings.to_upper(label, context.temp_allocator), 11, MUTED, .Semibold)
+	if dui.box(ui, {padding = {TIGHT, INSET, TIGHT, TIGHT}}) do txt(strings.to_upper(label, context.temp_allocator), 11, MUTED, .Semibold)
 }
 
 // top_bar is the bar over every screen: the logo and "Boards" on the
@@ -451,8 +457,8 @@ top_bar :: proc(title := "") {
 		{
 			width = dui.grow(),
 			height = dui.fixed(TOP),
-			padding = {20, 0, 20, 0},
-			gap = 16,
+			padding = {INSET, 0, INSET, 0},
+			gap = INSET,
 			align = .Center,
 			fill = BG,
 			border = BORDER,
@@ -461,11 +467,11 @@ top_bar :: proc(title := "") {
 		},
 	) {
 		// Equal room on both sides keeps search in the middle of the window.
-		side := max((ui.size.x - 40 - SEARCH_W) / 2 - 16, 0)
+		side := max((ui.size.x - 2 * INSET - SEARCH_W) / 2 - INSET, 0)
 		left := dui.Box {
 			width   = dui.fixed(side),
-			padding = {leading > 0 ? leading - 4 : 0, 0, 0, 0},
-			gap     = 6,
+			padding = {leading, 0, 0, 0},
+			gap     = TIGHT,
 			align   = .Center,
 			clip    = true,
 		}
@@ -486,7 +492,7 @@ crumbs :: proc(title: string, home: bool) {
 		ui,
 		{
 			height = dui.fixed(30),
-			padding = {10, 0, 10, 0},
+			padding = {TIGHT, 0, TIGHT, 0},
 			justify = .Center,
 			radius = 8,
 			hover = home ? {} : {fill = SECONDARY},
@@ -511,8 +517,8 @@ search_pill :: proc() {
 		{
 			width = dui.fixed(SEARCH_W),
 			height = dui.fixed(30),
-			padding = {10, 0, 6, 0},
-			gap = 8,
+			padding = {RELATED, 0, TIGHT, 0},
+			gap = TIGHT,
 			align = .Center,
 			radius = 8,
 			fill = CARD,

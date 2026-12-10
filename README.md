@@ -9,8 +9,7 @@ Trello-style boards for one person. Native on macOS, drawn with the
 - **A board** is its lists of cards and nothing else. Cards drag between
   lists, lists drag by their header.
 - **A card** opens over its board: labels, description, checklist, files,
-  comments and what happened to it. Drop images, videos, files or folders on
-  it; they're linked where they lie, not copied.
+  comments. Drop images, videos, files or folders on it; they're linked where they lie, not copied.
 - **Search** with ⌘K over cards, comments and file names on every board.
 - **Archived** keeps boards, lists and cards put away, to restore or delete.
 
@@ -22,7 +21,7 @@ open.
 Needs Odin (see `mise.toml`) and dui checked out and built in `../dui`.
 
 ```sh
-mise run dev        # unoptimized, on build/dev.db with sample boards
+mise run dev        # unoptimized, on build/dev.db refilled with sample boards
 mise run open:main  # optimized, on your real store
 ```
 
@@ -66,14 +65,13 @@ themselves.
 | ⇧⌘Z or ⌘Y | Redo |
 | Esc | Close search, a menu, the labels or the card |
 | ← → | Step through a card's images and videos in the viewer |
-| ⌘↵ | Save a description |
 
 ## Code
 
 `src/`, one package:
 
 - `main.odin`: app state, navigation and the frame. `look.odin`: colors,
-  fonts, icons and small widgets. `edit.odin`: text fields.
+  spacing, fonts, icons and small widgets. `edit.odin`: text fields.
 - `model.odin`, `db.odin`, `seed.odin`: boards, lists, cards and their
   storage.
 - `boards.odin` (Boards and Archived), `board.odin`, `card.odin`,

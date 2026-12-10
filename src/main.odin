@@ -36,8 +36,6 @@ App :: struct {
 	adding_card:  List_Id,
 	adding_list:  bool,
 	draft:        string, // what's typed in the open composer
-	desc_editing: bool,
-	desc:         string,
 	adding_item:  bool,
 	item_editing: int,
 	comment:      string,
@@ -112,7 +110,7 @@ close_card :: proc() {
 }
 
 close_card_edits :: proc() {
-	app.desc_editing, app.adding_item, app.item_editing, app.comment_edit, app.file_rename = false, false, 0, 0, 0
+	app.adding_item, app.item_editing, app.comment_edit, app.file_rename = false, 0, 0, 0
 	app.labels_for, app.label_edit = 0, 0
 }
 

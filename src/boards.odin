@@ -6,15 +6,15 @@ import "libs:dui"
 // lists, dragged to reorder, and the way to what's archived.
 
 TILE_W :: 360
-TILE_GAP :: 20
+TILE_GAP :: RELATED
 PREVIEW_H :: 140
 TILE_NAME_H :: 44
 TILE_H :: PREVIEW_H + TILE_NAME_H
 
 boards_screen :: proc() {
 	top_bar()
-	if dui.scroll(ui, {width = dui.grow(), height = dui.grow(), align = .Center, padding = {20, 40, 20, 60}}) {
-		if dui.column(ui, {width = dui.fixed(TILE_W * 3 + TILE_GAP * 2), gap = TILE_GAP}) {
+	if dui.scroll(ui, {width = dui.grow(), height = dui.grow(), align = .Center, padding = {INSET, SECTION, INSET, SECTION}}) {
+		if dui.column(ui, {width = dui.fixed(TILE_W * 3 + TILE_GAP * 2), gap = SECTION}) {
 			bs := boards_live()
 			res: dui.Reorder
 			rows := f32(len(bs) / 3 + 1)
@@ -40,7 +40,7 @@ boards_screen :: proc() {
 			if dui.row(
 				ui,
 				{
-					gap = 8,
+					gap = TIGHT,
 					height = dui.fixed(30),
 					align = .Center,
 					clickable = true,
@@ -95,8 +95,8 @@ board_tile :: proc(b: Board_Id, index: int) {
 				{
 					width = dui.grow(),
 					height = dui.fixed(TILE_NAME_H),
-					padding = {14, 0, 10, 0},
-					gap = 8,
+					padding = {RELATED, 0, TIGHT, 0},
+					gap = TIGHT,
 					align = .Center,
 				},
 			) {
@@ -132,13 +132,14 @@ board_ghost :: proc(bs: []Board_Id) {
 	preview.lift.transform.rotate = TILT / 2
 	if dui.drag_preview(ui, preview) {
 		tile_lists(bs[held.index])
-		if dui.row(ui, {width = dui.grow(), height = dui.fixed(TILE_NAME_H), padding = {14, 0, 10, 0}, align = .Center}) {
+		if dui.row(ui, {width = dui.grow(), height = dui.fixed(TILE_NAME_H), padding = {RELATED, 0, TIGHT, 0}, align = .Center}) {
 			tile_title(bs[held.index])
 		}
 	}
 }
 
-// The miniature: a board's first lists, with their first cards.
+// The miniature: a board's first lists, with their first cards. mini_list is
+// drawn to scale, off the spacing scale.
 @(private = "file")
 tile_lists :: proc(b: Board_Id) {
 	if dui.row(
@@ -146,8 +147,8 @@ tile_lists :: proc(b: Board_Id) {
 		{
 			width = dui.grow(),
 			height = dui.fixed(PREVIEW_H),
-			padding = {10, 10, 10, 0},
-			gap = 6,
+			padding = {TIGHT, TIGHT, TIGHT, 0},
+			gap = TIGHT,
 			align = .Start,
 			fill = MUTED_BG,
 			clip = true,
@@ -174,13 +175,13 @@ tile_title :: proc(b: Board_Id) {
 @(private = "file")
 name_field :: proc(b: Board_Id) {
 	fid := id("board-name", int(b))
-	if dui.box(ui, {width = dui.grow(), height = dui.fixed(TILE_NAME_H), padding = dui.all(5)}) {
+	if dui.box(ui, {width = dui.grow(), height = dui.fixed(TILE_NAME_H), padding = dui.all(FUSED)}) {
 		if dui.box(
 			ui,
 			{
 				width = dui.grow(),
 				height = dui.grow(),
-				padding = {9, 0, 9, 0},
+				padding = {TIGHT, 0, TIGHT, 0},
 				justify = .Center,
 				radius = 7,
 				fill = CARD,
@@ -216,7 +217,7 @@ new_board_tile :: proc(slot: int) {
 			offset = {f32(slot % 3) * (TILE_W + TILE_GAP), f32(slot / 3) * (TILE_H + TILE_GAP)},
 			width = dui.fixed(TILE_W),
 			height = dui.fixed(TILE_H),
-			gap = 8,
+			gap = TIGHT,
 			align = .Center,
 			justify = .Center,
 			radius = 10,
@@ -282,7 +283,7 @@ mini_list :: proc(l: List_Id) {
 archived_screen :: proc() {
 	top_bar("Archived")
 	items := archived()
-	if dui.scroll(ui, {width = dui.grow(), height = dui.grow(), align = .Center, padding = {20, 40, 20, 60}}) {
+	if dui.scroll(ui, {width = dui.grow(), height = dui.grow(), align = .Center, padding = {INSET, SECTION, INSET, SECTION}}) {
 		if len(items) == 0 {
 			txt("Nothing archived", 13.5, MUTED)
 			return
@@ -297,8 +298,8 @@ archived_screen :: proc() {
 					{
 						width = dui.grow(),
 						height = dui.fixed(56),
-						padding = {16, 0, 12, 0},
-						gap = 12,
+						padding = {INSET, 0, RELATED, 0},
+						gap = RELATED,
 						align = .Center,
 						border = BORDER,
 						border_width = i < len(items) - 1 ? 1 : 0,
@@ -308,7 +309,7 @@ archived_screen :: proc() {
 				) {
 					title, where_ := archived_names(a)
 					icon(a.kind == .Card ? .Text : .Board, 14, MUTED)
-					if dui.column(ui, {width = dui.grow(), gap = 2}) {
+					if dui.column(ui, {width = dui.grow(), gap = FUSED}) {
 						txt(untitled(title), 13.5, FG, .Medium, width = dui.grow())
 						txt(where_, 12, MUTED, width = dui.grow())
 					}

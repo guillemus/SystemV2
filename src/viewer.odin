@@ -42,8 +42,8 @@ viewer :: proc() {
 		{
 			width = dui.grow(),
 			height = dui.fixed(56),
-			padding = {leading > 0 ? leading + 6 : 20, 0, 20, 0},
-			gap = 12,
+			padding = {leading > 0 ? leading + TIGHT : INSET, 0, INSET, 0},
+			gap = RELATED,
 			align = .Center,
 		},
 	) {

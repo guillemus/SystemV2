@@ -64,12 +64,12 @@ description = "Package the optimized app into build/SystemV2.app"
 depends = ["build", "build:icon"]
 run = "tools/bundle.nu"
 
-# Development runs on build/dev.db, filled with the sample boards the first time.
+# Development runs on build/dev.db, refilled with the sample boards on every run.
 [tasks.dev]
-description = "Build unoptimized and open it on the dev store"
+description = "Build unoptimized and open it on a freshly filled dev store"
 depends = ["build:dev"]
-env = { SV2_DB = "{{config_root}}/build/dev.db", SV2_SEED = "sample" }
-run = "./build/systemv2-dev"
+env = { SV2_DB = "{{config_root}}/build/dev.db" }
+run = ["./build/systemv2-dev seed sample", "./build/systemv2-dev"]
 
 [tasks."db:seed"]
 description = "Refill the dev store: mise run db:seed [sample|empty|big|edge]"
