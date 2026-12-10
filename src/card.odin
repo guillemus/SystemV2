@@ -155,7 +155,17 @@ drop_overlay :: proc(sheet: Id) {
 sheet_head :: proc(c: Card_Id) {
 	n := card(c)
 	if dui.row(ui, {width = dui.grow(), gap = RELATED, align = .Start}) {
-		if dui.box(ui, {width = dui.grow(), padding = {0, 2, 0, 0}}) {
+		sel := selected(.Title, int(c))
+		title := dui.Box {
+			width        = dui.grow(),
+			// Room for the selection around the text, which stays where it was.
+			padding      = {TIGHT, 2, TIGHT, 0},
+			translate    = {-TIGHT, 0},
+			radius       = 6,
+			border       = sel ? RING : {},
+			border_width = sel ? 1.5 : 0,
+		}
+		if dui.box(ui, title) {
 			f := edit_field(
 				id("card-title", int(c)),
 				n.title,
@@ -164,6 +174,7 @@ sheet_head :: proc(c: Card_Id) {
 			if f.changed do set_card_title(c, f.text)
 			if f.submitted || f.cancelled do blur_field()
 		}
+		show_selected(sel)
 		if icon_button(.X, 30, "Close", fill = SECONDARY).clicked do close_card()
 	}
 }
@@ -172,6 +183,7 @@ sheet_head :: proc(c: Card_Id) {
 sheet_labels :: proc(c: Card_Id) {
 	if dui.row(ui, {width = dui.grow(), gap = TIGHT, align = .Center, wrap = true, row_gap = TIGHT}) {
 		for lb in card_labels(c) do label_chip(label(lb).name, label(lb).tint, u64(lb))
+		sel := selected(.Labels, int(c))
 		if dui.box(
 			ui,
 			{
@@ -181,6 +193,8 @@ sheet_labels :: proc(c: Card_Id) {
 				justify = .Center,
 				radius = 5,
 				fill = SECONDARY,
+				border = sel ? RING : {},
+				border_width = sel ? 1.5 : 0,
 				hover = {fill = ACCENT},
 				clickable = true,
 				cursor = .Pointer,
@@ -190,6 +204,8 @@ sheet_labels :: proc(c: Card_Id) {
 		) {
 			icon(.Plus, 13, hover_c(dui.here(ui).hovered))
 		}
+		labels_button = ui.last_id
+		show_selected(sel)
 		res := dui.interact(ui, ui.last_id)
 		if res.clicked {
 			if app.labels_for == c do app.labels_for = 0
@@ -209,9 +225,17 @@ section_head :: proc(ic: Icon, title: string) {
 @(private = "file")
 sheet_description :: proc(c: Card_Id) {
 	n := card(c)
-	if dui.column(ui, {width = dui.grow(), gap = RELATED}) {
+	if dui.column(ui, {width = dui.grow(), gap = FUSED}) {
 		if dui.row(ui, {width = dui.grow(), gap = TIGHT, align = .Center}) do section_head(.Text, "Description")
-		if dui.box(ui, {width = dui.grow(), padding = {INDENT, 0, 0, 0}}) {
+		sel := selected(.Description, int(c))
+		body := dui.Box {
+			width        = dui.grow(),
+			padding      = {INDENT, TIGHT, TIGHT, TIGHT},
+			radius       = 8,
+			border       = sel ? RING : {},
+			border_width = sel ? 1.5 : 0,
+		}
+		if dui.box(ui, body) {
 			f := edit_field(
 				id("card-desc", int(c)),
 				n.body,
@@ -220,6 +244,7 @@ sheet_description :: proc(c: Card_Id) {
 			if f.changed do set_card_body(c, strings.trim_space(f.text) == "" ? "" : f.text)
 			if f.submitted || f.cancelled do blur_field()
 		}
+		show_selected(sel)
 	}
 }
 
@@ -272,10 +297,10 @@ sheet_checklist :: proc(c: Card_Id) {
 						blur_field()
 					}
 				}
-			} else if add_row("Add an item") {
-				app.adding_item = true
-				set_ui(&app.draft, "")
-				focus_field(fid)
+			} else {
+				on := selected(.Add_Item, int(c))
+				if add_row("Add an item", ring = on) do start_item(c)
+				show_selected(on)
 			}
 		}
 	}
@@ -288,7 +313,9 @@ check_item :: proc(it: int) {
 		ui,
 		{width = dui.grow(), height = dui.fixed(32), padding = {TIGHT, 0, TIGHT, 0}, gap = TIGHT, align = .Center},
 	) {
-		if checkbox(n.done) do set_item_done(it, !n.done)
+		on := selected(.Check, it)
+		if checkbox(n.done, ring = on) do set_item_done(it, !n.done)
+		show_selected(on)
 		fid := id("item", it)
 		if app.item_editing == it {
 			f := edit_field(fid, n.text, {size = 13.5, color = FG})
@@ -299,15 +326,39 @@ check_item :: proc(it: int) {
 				blur_field()
 			}
 		} else {
-			if dui.box(ui, {width = dui.grow(), clickable = true, cursor = .Text, role = .Button, label = n.text}) {
+			sel := selected(.Item_Text, it)
+			text := dui.Box {
+				width        = dui.grow(),
+				radius       = 5,
+				border       = sel ? RING : {},
+				border_width = sel ? 1.5 : 0,
+				clickable    = true,
+				cursor       = .Text,
+				role         = .Button,
+				label        = n.text,
+			}
+			if dui.box(ui, text) {
 				txt(n.text, 13.5, FG, width = dui.grow())
 			}
-			if dui.interact(ui, ui.last_id).clicked {
-				app.item_editing = it
-				focus_field(fid)
-			}
+			show_selected(sel)
+			if dui.interact(ui, ui.last_id).clicked do edit_item(it)
 		}
 	}
+}
+
+start_item :: proc(c: Card_Id) {
+	app.adding_item = true
+	set_ui(&app.draft, "")
+	focus_field(id("add-item", int(c)))
+}
+
+edit_item :: proc(it: int) {
+	app.item_editing = it
+	focus_field(id("item", it))
+}
+
+show_attach_panel :: proc() {
+	dui.show_file_panel(ui, {kind = .Open, multiple = true})
 }
 
 @(private = "file")
@@ -315,7 +366,9 @@ sheet_files :: proc(c: Card_Id) {
 	if dui.column(ui, {width = dui.grow(), gap = RELATED}) {
 		if dui.row(ui, {width = dui.grow(), gap = TIGHT, align = .Center}) {
 			section_head(.Clip, "Attachments")
-			if button("Add", Icon.Plus).clicked do dui.show_file_panel(ui, {kind = .Open, multiple = true})
+			on := selected(.Attach, int(c))
+			if button("Add", Icon.Plus, ring = on).clicked do show_attach_panel()
+			show_selected(on)
 		}
 		files := files_of(c)
 		if len(files) == 0 do return
@@ -328,10 +381,13 @@ sheet_files :: proc(c: Card_Id) {
 @(private = "file")
 file_row :: proc(c: Card_Id, i: int) {
 	f := file(i)
+	sel := selected(.File, i)
 	if dui.row(
 		ui,
 		{
 			width = dui.grow(),
+			border = sel ? RING : {},
+			border_width = sel ? 1.5 : 0,
 			padding = dui.all(TIGHT),
 			gap = RELATED,
 			align = .Center,
@@ -381,6 +437,7 @@ file_row :: proc(c: Card_Id, i: int) {
 		}
 		if dui.interact(ui, row).clicked && app.file_rename != i do open_file(i)
 	}
+	show_selected(sel)
 }
 
 // thumb is a file's picture: the image itself, a video's first frame
@@ -433,6 +490,7 @@ sheet_comments :: proc(c: Card_Id) {
 		if dui.row(ui, {width = dui.grow(), gap = TIGHT, align = .Center}) do section_head(.Comment, "Comments")
 		if dui.column(ui, {width = dui.grow(), padding = {INDENT, 0, 0, 0}, gap = RELATED}) {
 			fid := id("comment", int(c))
+			sel := selected(.Comment_Box, int(c))
 			// How far the sent comment is: 1 once it's done.
 			sent: f32 = 1
 			if app.comment_sent != 0 {
@@ -446,8 +504,8 @@ sheet_comments :: proc(c: Card_Id) {
 					padding = {RELATED, TIGHT, RELATED, TIGHT},
 					radius = 8,
 					fill = CARD,
-					border = focused(fid) ? RING : INPUT,
-					border_width = 1,
+					border = sel || focused(fid) ? RING : INPUT,
+					border_width = sel ? 1.5 : 1,
 				},
 			) {
 				f := edit_field(
@@ -463,6 +521,7 @@ sheet_comments :: proc(c: Card_Id) {
 				}
 				if f.cancelled do blur_field()
 			}
+			show_selected(sel)
 			for e in events_of(c) do if event(e).kind == .Comment do comment(e, sent)
 		}
 	}
@@ -486,6 +545,7 @@ comment :: proc(e: int, sent: f32) {
 		txt(ago(ev.at), 12, MUTED)
 		fid := id("comment-edit", e)
 		editing := app.comment_edit == e
+		sel := selected(.Comment, e)
 		if dui.box(
 			ui,
 			{
@@ -493,8 +553,8 @@ comment :: proc(e: int, sent: f32) {
 				padding = {RELATED, TIGHT, RELATED, TIGHT},
 				radius = 8,
 				fill = SECONDARY,
-				border = editing ? RING : BORDER,
-				border_width = 1,
+				border = sel || editing ? RING : BORDER,
+				border_width = sel ? 1.5 : 1,
 				clickable = !editing,
 				cursor = .Text,
 				role = .Button,
@@ -513,11 +573,14 @@ comment :: proc(e: int, sent: f32) {
 				txt(ev.text, 13.5, FG, lh = 1.45, width = dui.grow(), wrap = true)
 			}
 		}
-		if !editing && dui.interact(ui, ui.last_id).clicked {
-			app.comment_edit = e
-			focus_field(fid)
-		}
+		show_selected(sel)
+		if !editing && dui.interact(ui, ui.last_id).clicked do edit_comment(e)
 	}
+}
+
+edit_comment :: proc(e: int) {
+	app.comment_edit = e
+	focus_field(id("comment-edit", e))
 }
 
 // The label picker: tick to add, type to find or make one, the pencil to

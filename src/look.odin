@@ -331,6 +331,7 @@ button :: proc(
 	ic: Maybe(Icon) = nil,
 	primary := false,
 	key: u64 = 0,
+	ring := false,
 	loc := #caller_location,
 ) -> dui.Result {
 	fill := primary ? PRIMARY : SECONDARY
@@ -343,6 +344,8 @@ button :: proc(
 			align = .Center,
 			radius = 7,
 			fill = fill,
+			border = ring ? RING : {},
+			border_width = ring ? 1.5 : 0,
 			hover = {fill = primary ? PRIMARY_HOVER : ACCENT},
 			clickable = true,
 			cursor = .Pointer,
@@ -375,7 +378,7 @@ badge :: proc(ic: Icon, text: string, key: u64 = 0, loc := #caller_location) {
 }
 
 // checkbox is a 16px box, white with a tick when on.
-checkbox :: proc(on: bool, key: u64 = 0, loc := #caller_location) -> bool {
+checkbox :: proc(on: bool, key: u64 = 0, ring := false, loc := #caller_location) -> bool {
 	b := dui.Box {
 		width     = dui.fixed(16),
 		height    = dui.fixed(16),
@@ -392,6 +395,7 @@ checkbox :: proc(on: bool, key: u64 = 0, loc := #caller_location) -> bool {
 	else do b.border, b.border_width, b.hover = INPUT, 1.5, {
 			border = MUTED,
 		}
+	if ring do b.border, b.border_width, b.hover = RING, 1.5, {}
 	if dui.box(ui, b, loc) {
 		if on do icon(.Check, 12, BG, 2.6)
 	}
@@ -404,7 +408,7 @@ key_hint :: proc(label: string) {
 }
 
 // add_row is a quiet "+ label" row.
-add_row :: proc(label: string, height: f32 = 32, key: u64 = 0, loc := #caller_location) -> bool {
+add_row :: proc(label: string, height: f32 = 32, key: u64 = 0, ring := false, loc := #caller_location) -> bool {
 	if dui.row(
 		ui,
 		{
@@ -414,6 +418,8 @@ add_row :: proc(label: string, height: f32 = 32, key: u64 = 0, loc := #caller_lo
 			gap = TIGHT,
 			align = .Center,
 			radius = 7,
+			border = ring ? RING : {},
+			border_width = ring ? 1.5 : 0,
 			hover = {fill = with_alpha(ACCENT, 0.6)},
 			clickable = true,
 			cursor = .Pointer,

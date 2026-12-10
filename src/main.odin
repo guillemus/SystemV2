@@ -194,6 +194,7 @@ frame :: proc(u: ^dui.UI) {
 	probe_take()
 	history_begin()
 	global_keys()
+	nav_begin()
 
 	if dui.column(ui, {width = dui.grow(), height = dui.grow(), fill = BG}) {
 		switch app.screen {
@@ -209,7 +210,7 @@ frame :: proc(u: ^dui.UI) {
 	viewer()
 	label_picker()
 	search_palette()
-	escape_keys()
+	nav_keys()
 
 	history_commit()
 	edit_end_frame()
@@ -236,20 +237,4 @@ global_keys :: proc() {
 	}
 	if nav < 0 do go_back()
 	if nav > 0 do go_forward()
-}
-
-// escape_keys run last, so an open menu or field takes Escape first.
-escape_keys :: proc() {
-	open := app.search || app.labels_for != 0 || app.viewer != 0 || app.card != 0
-	if !open || editing_id() != 0 || !dui.key_pressed(ui, .Escape) do return
-	switch {
-	case app.search:
-		close_search()
-	case app.labels_for != 0:
-		app.labels_for = 0
-	case app.viewer != 0:
-		app.viewer = 0
-	case app.card != 0:
-		close_card()
-	}
 }

@@ -120,7 +120,8 @@ drop_at: struct {
 @(private = "file")
 card_tile :: proc(c: Card_Id) -> Id {
 	mid := id("card-menu", int(c))
-	held := dui.menu_open(ui, mid) || app.labels_for == c
+	sel := selected(.Card, int(c))
+	held := sel || dui.menu_open(ui, mid) || app.labels_for == c
 	if dui.column(
 		ui,
 		{
@@ -143,6 +144,7 @@ card_tile :: proc(c: Card_Id) -> Id {
 		card_face(c)
 	}
 	cid := ui.last_id
+	show_selected(sel)
 	dui.drag_source(ui, Card_Drag{c}, 6)
 	if dui.interact(ui, cid).clicked do open_card(c)
 	if dui.context_menu(ui, {id = mid}) {
@@ -272,6 +274,7 @@ list_column :: proc(l: List_Id, max_h: f32) {
 		}
 	}
 
+	sel := selected(.List, int(l))
 	if dui.column(
 		ui,
 		{
@@ -281,8 +284,8 @@ list_column :: proc(l: List_Id, max_h: f32) {
 			gap = TIGHT,
 			radius = 12,
 			fill = MUTED_BG,
-			border = target >= 0 ? RING : BORDER,
-			border_width = target >= 0 ? 1.5 : 1,
+			border = sel || target >= 0 ? RING : BORDER,
+			border_width = sel || target >= 0 ? 1.5 : 1,
 			clip = true,
 			transition = SLIDE,
 		},
@@ -300,10 +303,13 @@ list_column :: proc(l: List_Id, max_h: f32) {
 			if app.adding_card == l do card_composer(l)
 		}
 		if app.adding_card != l {
-			if add_row("Add a card") do start_card(l)
+			on := selected(.Add_Card, int(l))
+			if add_row("Add a card", ring = on) do start_card(l)
+			show_selected(on)
 		}
 	}
 	list_ids[l] = ui.last_id
+	show_selected(sel)
 }
 
 @(private = "file")
@@ -413,6 +419,7 @@ start_list :: proc(at: int) {
 
 @(private = "file")
 add_list_button :: proc(end: int) {
+	sel := selected(.Add_List)
 	if dui.row(
 		ui,
 		{
@@ -422,8 +429,8 @@ add_list_button :: proc(end: int) {
 			gap = TIGHT,
 			align = .Center,
 			radius = 12,
-			border = INPUT,
-			border_width = 1,
+			border = sel ? RING : INPUT,
+			border_width = sel ? 1.5 : 1,
 			border_style = .Dashed,
 			hover = {fill = MUTED_BG},
 			clickable = true,
@@ -436,6 +443,7 @@ add_list_button :: proc(end: int) {
 		icon(.Plus, 14, c)
 		txt("Add a list", 13.5, c)
 	}
+	show_selected(sel)
 	if dui.interact(ui, ui.last_id).clicked do start_list(end)
 }
 

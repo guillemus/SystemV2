@@ -63,11 +63,13 @@ themselves.
 
 | | |
 |---|---|
+| H J K L | Move the selection |
+| Enter | Go into it: a board, a list, a card, a field |
 | ⌘K | Search |
 | ⌘Z | Undo: typing in the current field first, then any earlier change |
 | ⇧⌘Z or ⌘Y | Redo |
-| Esc | Close search, a menu, the labels or the card |
-| ← → | Step through a card's images and videos in the viewer |
+| Esc | Back out: typing, the card, the list, the board; closes search and menus |
+| ← → or H L | Step through a card's images and videos in the viewer |
 
 ## Code
 
@@ -79,7 +81,7 @@ themselves.
 - `model.odin`, `seed.odin`: cached reads of boards, lists and cards, and the
   changes to them.
 - `boards.odin` (Boards and Archived), `board.odin`, `card.odin`,
-  `viewer.odin`, `search.odin`: the screens. `files.odin`: attaching and
+  `viewer.odin`, `search.odin`: the screens. `keys.odin`: keyboard navigation. `files.odin`: attaching and
   opening files. `history.odin`: undo and redo.
 - `cli.odin`: the command line and its socket.
 

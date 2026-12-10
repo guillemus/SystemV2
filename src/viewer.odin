@@ -20,8 +20,8 @@ viewer :: proc() {
 	step :: proc(media: []int, at, by: int) {
 		if k := at + by; k >= 0 && k < len(media) do app.viewer = media[k]
 	}
-	if dui.key_pressed(ui, .Left) do step(media, at, -1)
-	if dui.key_pressed(ui, .Right) do step(media, at, 1)
+	if dui.key_pressed(ui, .Left) || dui.key_pressed(ui, .H) do step(media, at, -1)
+	if dui.key_pressed(ui, .Right) || dui.key_pressed(ui, .L) do step(media, at, 1)
 
 	lid := id("viewer")
 	dui.layer_begin(

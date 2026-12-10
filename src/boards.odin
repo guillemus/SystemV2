@@ -40,9 +40,15 @@ boards_screen :: proc() {
 			board_ghost(bs)
 			if res.moved && res.from >= 0 && res.from < len(bs) do move_board(bs[res.from], res.to)
 
+			sel := selected(.Archived)
 			if dui.row(
 				ui,
 				{
+					padding = {TIGHT, 0, TIGHT, 0},
+					translate = {-TIGHT, 0},
+					radius = 7,
+					border = sel ? RING : {},
+					border_width = sel ? 1.5 : 0,
 					gap = TIGHT,
 					height = dui.fixed(30),
 					align = .Center,
@@ -56,6 +62,7 @@ boards_screen :: proc() {
 				icon(.Archive, 14, c)
 				txt("Archived", 13.5, c)
 			}
+			show_selected(sel)
 			if dui.interact(ui, ui.last_id).clicked do go_archived()
 		}
 	}
@@ -67,6 +74,7 @@ board_tile :: proc(b: Board_Id, index: int) {
 	renaming := app.renaming == b
 	mid := id("board-menu", int(b))
 	open := dui.menu_open(ui, mid)
+	sel := selected(.Board, int(b))
 	if dui.reorder_item(
 		ui,
 		index,
@@ -77,10 +85,10 @@ board_tile :: proc(b: Board_Id, index: int) {
 			transition = SLIDE,
 			radius = 10,
 			fill = CARD,
-			border = open ? INPUT : BORDER,
-			border_width = 1,
+			border = sel ? RING : open ? INPUT : BORDER,
+			border_width = sel ? 1.5 : 1,
 			border_above = true,
-			hover = {border = INPUT},
+			hover = {border = sel ? RING : INPUT},
 			clip = true,
 			clickable = !renaming,
 			cursor = .Pointer,
@@ -111,6 +119,7 @@ board_tile :: proc(b: Board_Id, index: int) {
 			}
 		}
 	}
+	show_selected(sel)
 	if dui.interact(ui, ui.last_id).clicked && !renaming do go_board(b)
 	if dui.context_menu(ui, {id = mid}) {
 		if dui.menu_item(ui, "Rename") {
@@ -223,6 +232,7 @@ end_naming :: proc(b: Board_Id) {
 // would relink a tile dragged to the end after it and flicker between slots.
 @(private = "file")
 new_board_tile :: proc(slot: int) {
+	sel := selected(.New_Board)
 	if dui.row(
 		ui,
 		{
@@ -234,8 +244,8 @@ new_board_tile :: proc(slot: int) {
 			align = .Center,
 			justify = .Center,
 			radius = 10,
-			border = INPUT,
-			border_width = 1,
+			border = sel ? RING : INPUT,
+			border_width = sel ? 1.5 : 1,
 			border_style = .Dashed,
 			hover = {fill = MUTED_BG},
 			clickable = true,
@@ -248,13 +258,15 @@ new_board_tile :: proc(slot: int) {
 		icon(.Plus, 16, c)
 		txt("New board", 15, c)
 	}
-	if dui.interact(ui, ui.last_id).clicked {
-		b := new_board("")
-		app.new_board, app.renaming = b, b
-		focus_field(id("board-name", int(b)))
-	}
+	show_selected(sel)
+	if dui.interact(ui, ui.last_id).clicked do start_board()
 }
 
+start_board :: proc() {
+	b := new_board("")
+	app.new_board, app.renaming = b, b
+	focus_field(id("board-name", int(b)))
+}
 
 @(private = "file")
 mini_list :: proc(l: List_Id) {
