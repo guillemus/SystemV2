@@ -154,6 +154,7 @@ styles :: proc() -> dui.Styles {
 	s.selection = SELECTION
 	s.focus_ring.color = with_alpha(RING, 0.5)
 	s.drag.fade = 0.95
+	s.pointer_on_buttons = true
 	s.muted.color = MUTED
 	s.divider.color = BORDER
 
