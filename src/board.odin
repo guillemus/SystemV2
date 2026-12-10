@@ -40,17 +40,17 @@ board_screen :: proc() {
 		horizontal = true,
 	) {
 		res: dui.Reorder
-		held, holding := dui.dragging(ui, dui.Reorder_Drag)
 		if dui.reorder(ui, &res, {dir = .Row, gap = LIST_GAP, align = .Start}, {threshold = 6, free = true}) {
 			for l, i in lists {
 				if dui.reorder_item(ui, i, {width = dui.fixed(LIST_W), key = u64(l), transition = SLIDE}) {
-					list_column(l, max_h, holding && held.index == i)
+					list_column(l, max_h)
 				}
 			}
 		}
 		if res.moved && res.from >= 0 && res.from < len(lists) do move_list(lists[res.from], res.to)
 		add_list(b)
 	}
+	list_ghost(lists)
 	card_ghost()
 }
 
@@ -111,9 +111,9 @@ card_tile :: proc(c: Card_Id) -> Id {
 }
 
 // SLIDE moves cards and lists to their new place instead of jumping there,
-// and eases their tilt and the usual colors.
+// and eases the usual colors.
 SLIDE :: dui.Transition {
-	properties = {.Position, .Colors, .Shadow, .Shape, .Transform},
+	properties = {.Position, .Colors, .Shadow, .Shape},
 	position = {duration = 0.09},
 }
 
@@ -150,19 +150,47 @@ card_ghost :: proc() {
 	if !dragging do return
 	preview := dui.Drag_Preview {
 		box = {radius = 8, fill = CARD_HOVER, border = INPUT, border_width = 1, clip = true},
-		lift = {
-			shadow = {color = {0, 0, 0, 160}, offset = {0, 12}, blur = 28},
-			translate = {0, -3},
-			transform = {rotate = TILT},
-		},
+		lift = LIFT,
 	}
 	if dui.drag_preview(ui, preview) do card_face(drag.card)
+}
+
+// How a dragged card, list or board rises under the pointer.
+LIFT :: dui.Look {
+	shadow    = {color = {0, 0, 0, 160}, offset = {0, 12}, blur = 28},
+	translate = {0, -3},
+	transform = {rotate = TILT},
+}
+
+// list_ghost is the dragged list under the pointer. dui drops a dragged
+// item's own clipping when it lifts it, so the list is drawn again here.
+@(private = "file")
+list_ghost :: proc(lists: []List_Id) {
+	held, dragging := dui.dragging(ui, dui.Reorder_Drag)
+	if !dragging || held.index < 0 || held.index >= len(lists) do return
+	l := lists[held.index]
+	preview := dui.Drag_Preview {
+		box = {dir = .Column, padding = dui.all(8), gap = 8, radius = 12, fill = MUTED_BG, border = BORDER, border_width = 1, clip = true},
+		lift = LIFT,
+	}
+	if dui.drag_preview(ui, preview) {
+		if dui.row(ui, {width = dui.grow(), height = dui.fixed(30), padding = {6, 0, 2, 0}, align = .Center}) {
+			txt(untitled(list(l).title), 13.5, FG, .Semibold, width = dui.grow())
+			if dui.box(ui, {width = dui.fixed(26), height = dui.fixed(26), align = .Center, justify = .Center}) do icon(.Dots, 14, MUTED)
+		}
+		if dui.column(ui, {width = dui.grow(), height = dui.grow(), gap = 8, clip = true}) {
+			for c in cards_of(l) {
+				if dui.column(ui, {width = dui.grow(), radius = 8, fill = CARD, border = BORDER, border_width = 1, shadow = {color = {0, 0, 0, 90}, offset = {0, 1}}, clip = true}) do card_face(c)
+			}
+		}
+		_ = add_row("Add a card")
+	}
 }
 
 // Lists.
 
 @(private = "file")
-list_column :: proc(l: List_Id, max_h: f32, lifted: bool) {
+list_column :: proc(l: List_Id, max_h: f32) {
 	cards := cards_of(l)
 	drag, dragging := dui.dragging(ui, Card_Drag)
 
@@ -199,9 +227,6 @@ list_column :: proc(l: List_Id, max_h: f32, lifted: bool) {
 		border       = target >= 0 ? RING : BORDER,
 		border_width = target >= 0 ? 1.5 : 1,
 		clip         = true,
-		// On the column rather than the reorder item: dui loses a drag
-		// source's own transform when it lifts it to the pointer.
-		transform    = lifted ? {rotate = TILT} : {},
 		transition   = SLIDE,
 	},
 	) {

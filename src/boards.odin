@@ -34,6 +34,7 @@ boards_screen :: proc() {
 				for b, i in bs do board_tile(b, i)
 				new_board_tile(len(bs))
 			}
+			board_ghost(bs)
 			if res.moved && res.from >= 0 && res.from < len(bs) do move_board(bs[res.from], res.to)
 
 			if dui.row(
@@ -85,26 +86,7 @@ board_tile :: proc(b: Board_Id, index: int) {
 		},
 	) {
 		hovered := dui.here(ui).hovered
-		if dui.row(
-			ui,
-			{
-				width = dui.grow(),
-				height = dui.fixed(PREVIEW_H),
-				padding = {10, 10, 10, 0},
-				gap = 6,
-				align = .Start,
-				fill = MUTED_BG,
-				clip = true,
-				border = BORDER,
-				border_width = 1,
-				border_sides = {0, 0, 0, 1},
-			},
-		) {
-			for l, i in lists_of(b) {
-				if i >= 4 do break
-				mini_list(l)
-			}
-		}
+		tile_lists(b)
 		if renaming {
 			name_field(b)
 		} else {
@@ -134,6 +116,57 @@ board_tile :: proc(b: Board_Id, index: int) {
 		}
 		if dui.menu_item(ui, "Archive") do archive_board(b)
 	}
+}
+
+// board_ghost is the dragged tile under the pointer. dui drops a dragged
+// item's own clipping when it lifts it, so the tile is drawn again here.
+@(private = "file")
+board_ghost :: proc(bs: []Board_Id) {
+	held, dragging := dui.dragging(ui, dui.Reorder_Drag)
+	if !dragging || held.index < 0 || held.index >= len(bs) do return
+	preview := dui.Drag_Preview {
+		box = {dir = .Column, radius = 10, fill = CARD, border = INPUT, border_width = 1, border_above = true, clip = true},
+		lift = LIFT,
+	}
+	// Tiles are wide, so half the tilt reads the same.
+	preview.lift.transform.rotate = TILT / 2
+	if dui.drag_preview(ui, preview) {
+		tile_lists(bs[held.index])
+		if dui.row(ui, {width = dui.grow(), height = dui.fixed(TILE_NAME_H), padding = {14, 0, 10, 0}, align = .Center}) {
+			tile_title(bs[held.index])
+		}
+	}
+}
+
+// The miniature: a board's first lists, with their first cards.
+@(private = "file")
+tile_lists :: proc(b: Board_Id) {
+	if dui.row(
+		ui,
+		{
+			width = dui.grow(),
+			height = dui.fixed(PREVIEW_H),
+			padding = {10, 10, 10, 0},
+			gap = 6,
+			align = .Start,
+			fill = MUTED_BG,
+			clip = true,
+			border = BORDER,
+			border_width = 1,
+			border_sides = {0, 0, 0, 1},
+		},
+	) {
+		for l, i in lists_of(b) {
+			if i >= 4 do break
+			mini_list(l)
+		}
+	}
+}
+
+@(private = "file")
+tile_title :: proc(b: Board_Id) {
+	t := board(b).title
+	txt(untitled(t), 14, t == "" ? MUTED : FG, .Medium, width = dui.grow())
 }
 
 // name_field names a board in place of its name; Enter keeps it. A new
@@ -208,7 +241,6 @@ new_board_tile :: proc(slot: int) {
 	}
 }
 
-// The miniature: a board's first lists, with their first cards.
 
 @(private = "file")
 mini_list :: proc(l: List_Id) {
