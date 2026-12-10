@@ -1,31 +1,141 @@
 package systemv2
 
-import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
 import "libs:dui"
 
-// A small Obsidian: a daily log, boards of tasks and a tree of notes, where
-// everything is a note. Drawn with dui, immediate mode.
+// SystemV2: one person's Trello-style boards. Boards of lists of cards, a
+// card opening over its board, search over everything. Drawn with dui,
+// immediate mode, and kept in one SQLite file.
 
 ui: ^dui.UI
 
+Screen :: enum u8 {
+	Boards,
+	Board,
+	Archived,
+}
+
+Place :: struct {
+	screen: Screen,
+	board:  Board_Id,
+	card:   Card_Id, // open over its board
+}
+
+// What's on screen and what's being edited in place. None of it is saved.
+App :: struct {
+	using at:     Place,
+	viewer:       int, // a file shown full size
+	search:       bool,
+	query:        string,
+	search_at:    int,
+	new_board:    Board_Id, // just made: gone again if left unnamed
+	renaming:     Board_Id,
+	list_rename:  List_Id,
+	adding_card:  List_Id,
+	adding_list:  bool,
+	draft:        string, // what's typed in the open composer
+	desc_editing: bool,
+	desc:         string,
+	adding_item:  bool,
+	item_editing: int,
+	comment:      string,
+	comment_edit: int,
+	file_rename:  int,
+	labels_for:   Card_Id, // whose label picker is open
+	labels_at:    Rect,
+	label_query:  string,
+	label_edit:   Label_Id,
+}
+
+app: App
+
+place :: proc() -> Place {
+	return app.at
+}
+
+// Back and forward go through the places visited, as in a browser.
+@(private = "file")
+back_stack: [dynamic]Place
+@(private = "file")
+forward_stack: [dynamic]Place
+
+remember_place :: proc() {
+	if len(back_stack) >= 200 do ordered_remove(&back_stack, 0)
+	append(&back_stack, app.at)
+	clear(&forward_stack)
+}
+
+go_back :: proc() {step_place(&back_stack, &forward_stack)}
+go_forward :: proc() {step_place(&forward_stack, &back_stack)}
+
+@(private = "file")
+step_place :: proc(from, to: ^[dynamic]Place) {
+	for len(from) > 0 {
+		p := pop(from)
+		if p.board != 0 && (board(p.board).deleted || board(p.board).archived != 0) do continue
+		if p == app.at do continue
+		append(to, app.at)
+		set_place(p, remember = false)
+		return
+	}
+}
+
+set_place :: proc(p: Place, remember := true) {
+	if remember && p != app.at do remember_place()
+	app.at = p
+	if p.card != 0 && (card(p.card).deleted || card(p.card).archived != 0) do app.card = 0
+	if p.board != 0 && (board(p.board).deleted || board(p.board).archived != 0) do app.at = {}
+	app.viewer = 0
+	app.adding_card, app.adding_list, app.list_rename, app.renaming = 0, false, 0, 0
+	close_card_edits()
+	blur_field()
+}
+
+go_boards :: proc() {set_place({screen = .Boards})}
+go_archived :: proc() {set_place({screen = .Archived})}
+go_board :: proc(b: Board_Id) {set_place({screen = .Board, board = b})}
+
+open_card :: proc(c: Card_Id) {
+	set_place({screen = .Board, board = board_of(c), card = c})
+	card(c).opened = now()
+	db.dirty = true
+}
+
+close_card :: proc() {
+	if app.card != 0 do remember_place()
+	app.card = 0
+	app.viewer = 0
+	close_card_edits()
+	blur_field()
+}
+
+close_card_edits :: proc() {
+	app.desc_editing, app.adding_item, app.item_editing, app.comment_edit, app.file_rename = false, false, 0, 0, 0
+	app.labels_for, app.label_edit = 0, 0
+}
+
+// set_ui sets one of the app's own strings.
+set_ui :: proc(s: ^string, v: string) {
+	if s^ == v do return
+	delete(s^)
+	s^ = strings.clone(v)
+}
+
 main :: proc() {
+	pin_now()
 	// --dui-* options go to dui's test harness (tools/shots.nu), not the CLI.
 	if len(os.args) > 1 && !strings.has_prefix(os.args[1], "--dui-") do os.exit(cli_main(os.args[1:]))
 
-	db.today = current_day()
 	cli_serve_init()
 	db_open()
 	history_init()
-	app.screen = .Today
-	app.day_open[db.today - 1] = true
 
 	config := dui.Config {
-		title = "Notes",
+		title = "SystemV2",
 		size = {1440, 900},
-		min_size = {980, 560},
+		min_size = {900, 560},
 		styles = styles(),
 		own_fonts = true,
 		gpu_setup = load_fonts,
@@ -55,32 +165,25 @@ frame :: proc(u: ^dui.UI) {
 		dui.quit(ui)
 	}
 	cli_serve_frame()
-	if d := current_day(); d != db.today do db.today = d
-	dui.wake(ui, ui.time + 60)
-
+	probe_take()
 	history_begin()
 	global_keys()
 
 	if dui.column(ui, {width = dui.grow(), height = dui.grow(), fill = BG}) {
-		top_bar()
-		if dui.row(ui, {width = dui.grow(), height = dui.grow()}) {
-			sidebar()
-			dui.leaf(ui, {width = dui.fixed(1), height = dui.grow(), fill = LINE})
-			if dui.column(ui, {width = dui.grow(), height = dui.grow(), clip = true}) {
-				switch app.screen {
-				case .Today:
-					today_screen()
-				case .Board:
-					board_screen()
-				case .Page:
-					page_screen()
-				}
-			}
+		switch app.screen {
+		case .Boards:
+			boards_screen()
+		case .Board:
+			board_screen()
+		case .Archived:
+			archived_screen()
 		}
-		list_menu()
-		search_palette()
-		draw_toast()
 	}
+	card_modal()
+	viewer()
+	label_picker()
+	search_palette()
+	escape_keys()
 
 	history_commit()
 	edit_end_frame()
@@ -92,93 +195,36 @@ frame :: proc(u: ^dui.UI) {
 	free_all(context.temp_allocator)
 }
 
-// global_keys are the shortcuts that work anywhere, unless a field takes
-// them.
+// global_keys work anywhere a field doesn't take them.
 global_keys :: proc() {
-	editing := editing_id() != 0
-	if dui.shortcut(ui, {.Cmd}, .K) ||
-	   dui.app_command(ui, .Find) ||
-	   (!editing && ui.focus == 0 && dui.key_pressed(ui, .Slash)) {
+	if dui.key_pressed(ui, .K, {.Cmd}) || dui.app_command(ui, .Find) {
 		if app.search do close_search()
 		else do open_search()
 	}
-	if dui.app_command(ui, .New) do new_page(0)
-	if !editing && ui.focus == 0 && dui.key_pressed(ui, .N) do new_page(0)
-	if dui.shortcut(ui, {.Cmd}, .N1) do go_today()
-	if dui.shortcut(ui, {.Cmd}, .Left) do go_back()
-	if dui.shortcut(ui, {.Cmd}, .Right) do go_forward()
 	history_keys()
-	if !editing && !outline_selecting() && dui.key_pressed(ui, .Escape) {
-		if app.search do close_search()
-		else if app.list_menu != 0 do app.list_menu = 0
-		else if app.screen == .Page do go_back()
+	nav := dui.navigated(ui)
+	if dui.key_pressed(ui, .Left_Bracket, {.Cmd}) do nav = -1
+	if dui.key_pressed(ui, .Right_Bracket, {.Cmd}) do nav = 1
+	if editing_id() == 0 && !app.search {
+		if dui.key_pressed(ui, .Left, {.Cmd}) do nav = -1
+		if dui.key_pressed(ui, .Right, {.Cmd}) do nav = 1
 	}
+	if nav < 0 do go_back()
+	if nav > 0 do go_forward()
 }
 
-draw_toast :: proc() {
-	age := ui.time - app.toast_t
-	life := app.toast_undo ? 6.0 : 2.2
-	visible := app.toast != "" && age < life
-	if app.toast != "" && !visible {
-		delete(app.toast)
-		app.toast = ""
-	}
-	if visible do dui.wake(ui, app.toast_t + life + 0.01)
-	if dui.box(
-		ui,
-		{
-			position = .Absolute,
-			anchor = {0, 1},
-			pivot = {0, 1},
-			offset = {SIDEBAR / 2, -28},
-			width = dui.grow(),
-			dir = .Row,
-			justify = .Center,
-		},
-	) {
-		if dui.presence(
-			ui,
-			visible,
-			{
-				from = {translate = {0, 8}, opacity = 0},
-				timing = {duration = 0.18},
-				dir = .Row,
-				align = .Center,
-				gap = 10,
-				height = dui.fixed(36),
-				padding = {14, 0, 6, 0},
-				radius = 9,
-				fill = CARD,
-				border = LINE,
-				border_width = 1,
-				shadow = {color = {0, 0, 0, 100}, offset = {0, 10}, blur = 24},
-				role = .Status,
-			},
-		) {
-			txt(app.toast, 13, TEXT, .Medium)
-			if app.toast_undo {
-				if dui.box(
-					ui,
-					{
-						height = dui.fixed(26),
-						padding = {8, 0, 8, 0},
-						align = .Center,
-						radius = 6,
-						hover = {fill = RAISED},
-						clickable = true,
-						cursor = .Pointer,
-						role = .Button,
-						label = "Undo",
-					},
-				) {
-					txt("Undo", 13, ACCENT, .Semibold)
-				}
-				if dui.interact(ui, ui.last_id).clicked do undo_remove()
-			} else {
-				dui.gap(ui, 8)
-			}
-		}
+// escape_keys run last, so an open menu or field takes Escape first.
+escape_keys :: proc() {
+	open := app.search || app.labels_for != 0 || app.viewer != 0 || app.card != 0
+	if !open || editing_id() != 0 || !dui.key_pressed(ui, .Escape) do return
+	switch {
+	case app.search:
+		close_search()
+	case app.labels_for != 0:
+		app.labels_for = 0
+	case app.viewer != 0:
+		app.viewer = 0
+	case app.card != 0:
+		close_card()
 	}
 }
-
-_ :: fmt

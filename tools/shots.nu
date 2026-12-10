@@ -5,13 +5,18 @@ use lib.nu repo
 cd $repo
 mkdir build/shots
 let steps = [
-  idle "shot:build/shots/today.png"
-  "click:@button:Work" idle "shot:build/shots/board.png"
-  "click:@tab:Table" idle "shot:build/shots/table.png"
-  "click:@tab:Board" "click:@button:Scrollbars everywhere" idle "shot:build/shots/task.png"
-  "click:@button:Data model" idle "shot:build/shots/note.png"
+  idle "shot:build/shots/boards.png"
+  "rclick:@link:Work" idle "shot:build/shots/board-menu.png" "key:escape"
+  "click:@link:Work" idle "shot:build/shots/board.png"
+  "rclick:@button:Scrollbars everywhere" idle "shot:build/shots/card-menu.png" "key:escape"
+  "click:@button:Scrollbars everywhere" idle "shot:build/shots/card.png"
+  "click:@button:Labels" idle "shot:build/shots/labels.png" "key:escape" "key:escape"
+  "key:cmd+k" idle "shot:build/shots/search-empty.png"
+  "type:scroll" idle "shot:build/shots/search.png"
+  "type:zzz" idle "shot:build/shots/search-none.png" "key:escape"
+  "click:@link:Boards" "click:@link:Archived" idle "shot:build/shots/archived.png"
   quit
 ] | str join ";"
-with-env {SV2_DB: ":memory:", SV2_SEED: sample, SV2_TODAY: "2026-11-15"} {
+with-env {SV2_DB: ":memory:", SV2_SEED: sample, SV2_NOW: "2026-11-17"} {
   ^./build/systemv2-test --dui-size=1440x900 --dui-clock=virtual $"--dui-do=($steps)"
 }

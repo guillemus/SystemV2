@@ -2,471 +2,618 @@ package systemv2
 
 import "core:c/libc"
 import "core:fmt"
+import "core:mem"
 import "core:os"
+import "core:reflect"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
 
-// Everything is a note. A page is a note in the tree, a board holds lists, a
-// list holds tasks, and a task can hold subtasks. Notes sit in one flat array
-// and point at each other by id; id 0 means none, and a deleted note keeps
-// its slot. Logs are dated lines, on a task or, with no task, on the day.
+// One person's boards. Boards hold lists, lists hold cards, and a card has
+// labels, a description, a checklist, files and comments. Each kind of row
+// sits in its own array and points at others by index; index 0 is never
+// used, so 0 means none, and a row deleted for good keeps its slot.
+// Archived rows show on the Archived screen until restored or deleted.
 
-Note_Id :: distinct i32
-Day :: distinct i32 // days since 1970-01-01
+Board_Id :: distinct i32
+List_Id :: distinct i32
+Card_Id :: distinct i32
+Label_Id :: distinct i32
 
-Kind :: enum u8 {
-	Page,
-	Board,
-	List,
-	Task,
-}
+// Time is unix seconds.
+Time :: i64
 
-Tint :: enum u8 {
-	Violet,
-	Amber,
-	Green,
-	Sky,
-	Red,
-	Gray,
-}
-
-Note :: struct {
-	kind:     Kind,
-	parent:   Note_Id,
+Board :: struct {
 	title:    string,
-	body:     string,
-	done:     bool,
-	done_on:  Day,
-	day:      Day, // on Today since this day; it carries over until done
-	since:    Day, // the first day it went on Today, for its "day N"
-	created:  Day,
-	updated:  Day,
-	order:    f32, // among its siblings
-	today_at: f32, // its place on Today, among the day's log lines
-	tint:     Tint,
-	shut:     bool, // a note collapsed in the sidebar
+	pos:      f32,
+	archived: Time,
 	deleted:  bool,
 }
 
-Log :: struct {
-	note:    Note_Id, // 0: a line on the day itself
-	day:     Day,
-	minute:  i32, // of the day, for lines on the day
-	text:    string,
-	order:   f32, // lines on the day share Today's order with its tasks
+List :: struct {
+	board:    Board_Id,
+	title:    string,
+	pos:      f32,
+	archived: Time,
+	deleted:  bool,
+}
+
+// A card's labels are slots among its board's labels.
+Label_Set :: bit_set[0 ..< 64;u64]
+
+Card :: struct {
+	list:     List_Id,
+	title:    string,
+	body:     string,
+	pos:      f32,
+	labels:   Label_Set,
+	cover:    i32, // a file, shown over the title
+	created:  Time,
+	opened:   Time,
+	archived: Time,
+	deleted:  bool,
+}
+
+Label :: struct {
+	board:   Board_Id,
+	slot:    u8,
+	name:    string,
+	tint:    Tint,
 	deleted: bool,
 }
 
+Item :: struct {
+	card:    Card_Id,
+	text:    string,
+	done:    bool,
+	pos:     f32,
+	deleted: bool,
+}
+
+Event_Kind :: enum u8 {
+	Comment,
+	Activity,
+}
+
+Event :: struct {
+	card:    Card_Id,
+	kind:    Event_Kind,
+	text:    string,
+	at:      Time,
+	deleted: bool,
+}
+
+File_Kind :: enum u8 {
+	File,
+	Folder,
+	Image,
+	Video,
+}
+
+// A file is linked where it lies on disk, not copied.
+File :: struct {
+	card:    Card_Id,
+	kind:    File_Kind,
+	path:    string,
+	name:    string,
+	size:    i64, // bytes, for a file
+	w:       i32, // pixels, for an image
+	h:       i32,
+	count:   i32, // items in a folder, seconds of a video
+	added:   Time,
+	deleted: bool,
+}
+
+Data :: struct {
+	boards: [dynamic]Board,
+	lists:  [dynamic]List,
+	cards:  [dynamic]Card,
+	labels: [dynamic]Label,
+	items:  [dynamic]Item,
+	events: [dynamic]Event,
+	files:  [dynamic]File,
+}
+
 Store :: struct {
-	notes:    [dynamic]Note, // index is the id; 0 is unused
-	logs:     [dynamic]Log,
-	today:    Day,
-	dirty:    bool,
-	dirty_at: f64,
-	gen:      u64, // bumped on every change, so derived lists know to rebuild
+	using data: Data,
+	dirty:      bool,
+	dirty_at:   f64,
+	gen:        u64, // bumped on every change
 }
 
 db: Store
 
-TINTS := [Tint]Color {
-	.Violet = {0x8b, 0x7c, 0xf6, 255},
-	.Amber  = {0xf5, 0xa5, 0x24, 255},
-	.Green  = {0x3e, 0xcf, 0x8e, 255},
-	.Sky    = {0x38, 0xbd, 0xf8, 255},
-	.Red    = {0xf0, 0x61, 0x6d, 255},
-	.Gray   = {0x8b, 0x8e, 0x99, 255},
+board :: proc(b: Board_Id) -> ^Board {return &db.boards[in_range(int(b), len(db.boards))]}
+list :: proc(l: List_Id) -> ^List {return &db.lists[in_range(int(l), len(db.lists))]}
+card :: proc(c: Card_Id) -> ^Card {return &db.cards[in_range(int(c), len(db.cards))]}
+label :: proc(l: Label_Id) -> ^Label {return &db.labels[in_range(int(l), len(db.labels))]}
+
+@(private = "file")
+in_range :: proc(i, n: int) -> int {
+	return i > 0 && i < n ? i : 0
 }
 
-note :: proc(nid: Note_Id) -> ^Note {
-	if nid <= 0 || int(nid) >= len(db.notes) do return &db.notes[0]
-	return &db.notes[nid]
+// store_init gives every table its unused first row.
+store_init :: proc() {
+	if len(db.boards) == 0 do append(&db.boards, Board{deleted = true})
+	if len(db.lists) == 0 do append(&db.lists, List{deleted = true})
+	if len(db.cards) == 0 do append(&db.cards, Card{deleted = true})
+	if len(db.labels) == 0 do append(&db.labels, Label{deleted = true})
+	if len(db.items) == 0 do append(&db.items, Item{deleted = true})
+	if len(db.events) == 0 do append(&db.events, Event{deleted = true})
+	if len(db.files) == 0 do append(&db.files, File{deleted = true})
 }
 
-touch :: proc(n: ^Note = nil) {
-	if n != nil do n.updated = db.today
+touch :: proc() {
 	db.dirty = true
 	db.dirty_at = ui != nil ? ui.time : 0
 	db.gen += 1
 }
 
-// Each note's children, sorted, rebuilt only after a change: boards and
-// tables ask for them per row, and scanning every note each time is slow.
-@(private = "file")
-Kids :: struct {
-	gen: u64,
-	ok:  bool,
-	of:  map[Note_Id][dynamic]Note_Id,
-}
-
-@(private = "file")
-kids: Kids
-
-kids_of :: proc(parent: Note_Id) -> []Note_Id {
-	if !kids.ok || kids.gen != db.gen {
-		for _, &v in kids.of do clear(&v)
-		for n, i in db.notes {
-			if i == 0 || n.deleted do continue
-			if n.parent not_in kids.of do kids.of[n.parent] = make([dynamic]Note_Id)
-			append(&kids.of[n.parent], Note_Id(i))
-		}
-		for _, &v in kids.of do slice.sort_by(v[:], proc(a, b: Note_Id) -> bool {return note(a).order < note(b).order})
-		kids.gen, kids.ok = db.gen, true
-	}
-	if v, ok := kids.of[parent]; ok do return v[:]
-	return nil
-}
-
-new_note :: proc(kind: Kind, parent: Note_Id, title: string) -> Note_Id {
-	if len(db.notes) == 0 do append(&db.notes, Note{deleted = true})
-	nid := Note_Id(len(db.notes))
-	order: f32 = 0
-	for n in db.notes do if !n.deleted && n.parent == parent && n.kind == kind do order = max(order, n.order)
-	append(
-		&db.notes,
-		Note {
-			kind = kind,
-			parent = parent,
-			title = strings.clone(title),
-			created = db.today,
-			updated = db.today,
-			order = order + 1,
-		},
-	)
-	touch()
-	return nid
-}
-
 set_text :: proc(s: ^string, v: string) {
 	if s^ == v do return
-	old := s^
+	delete(s^)
 	s^ = strings.clone(v)
-	delete(old)
 	touch()
 }
 
-// delete_note deletes a note and everything inside it. The last delete can
-// be undone (undo_delete), since a right click makes deleting easy.
-delete_note :: proc(nid: Note_Id) {
-	clear(&undo_ids)
-	delete_tree(nid, true)
-	touch()
-}
+// Rows with strings are copied and freed through their string fields.
 
-// drop_note deletes what the editor made and nobody wrote in, such as an
-// empty task left behind; it's not worth an undo.
-drop_note :: proc(nid: Note_Id) {
-	delete_tree(nid, false)
-	touch()
-}
-
-undo_ids: [dynamic]Note_Id
-
-@(private = "file")
-delete_tree :: proc(nid: Note_Id, record: bool) {
-	n := note(nid)
-	if nid == 0 || n.deleted do return
-	n.deleted = true
-	if record do append(&undo_ids, nid)
-	for i in 1 ..< len(db.notes) do if !db.notes[i].deleted && db.notes[i].parent == nid do delete_tree(Note_Id(i), record)
-}
-
-undo_delete :: proc() -> Note_Id {
-	if len(undo_ids) == 0 do return 0
-	for nid in undo_ids do note(nid).deleted = false
-	first := undo_ids[0]
-	clear(&undo_ids)
-	touch()
-	return first
-}
-
-children :: proc(parent: Note_Id, kind: Kind) -> []Note_Id {
-	out := make([dynamic]Note_Id, context.temp_allocator)
-	for k in kids_of(parent) do if note(k).kind == kind do append(&out, k)
-	return out[:]
-}
-
-of_kind :: proc(kind: Kind) -> []Note_Id {
-	out := make([dynamic]Note_Id, context.temp_allocator)
-	for n, i in db.notes do if i > 0 && !n.deleted && n.kind == kind do append(&out, Note_Id(i))
-	slice.sort_by(out[:], proc(a, b: Note_Id) -> bool {return note(a).order < note(b).order})
-	return out[:]
-}
-
-// board_of finds the board a task's card is on, and its list.
-board_of :: proc(task: Note_Id) -> (board, list: Note_Id) {
-	nid := task
-	n := note(nid)
-	for n.kind == .Task && n.parent != 0 && note(n.parent).kind == .Task {
-		nid = n.parent
-		n = note(nid)
+row_clone :: proc(r: $T, a := context.allocator) -> T {
+	c := r
+	for f in reflect.struct_fields_zipped(T) {
+		if f.type.id != string do continue
+		s := (^string)(uintptr(&c) + f.offset)
+		s^ = strings.clone(s^, a)
 	}
-	if n.kind != .Task do return 0, 0
-	l := note(n.parent)
-	if l.kind != .List do return 0, 0
-	return l.parent, n.parent
-}
-
-is_subtask :: proc(nid: Note_Id) -> bool {
-	n := note(nid)
-	return n.kind == .Task && n.parent != 0 && note(n.parent).kind == .Task
-}
-
-subtask_counts :: proc(nid: Note_Id) -> (done, total: int) {
-	for s in children(nid, .Task) {
-		total += 1
-		if note(s).done do done += 1
-	}
-	return
-}
-
-// on_today says whether a task shows on Today: open ones from their day on,
-// carried until done, and done ones on the day they were done.
-on_today :: proc(n: ^Note) -> bool {
-	if n.kind != .Task || n.deleted || n.day == 0 do return false
-	if n.done do return n.done_on == db.today
-	return n.day <= db.today
-}
-
-today_tasks :: proc() -> []Note_Id {
-	out := make([dynamic]Note_Id, context.temp_allocator)
-	for &n, i in db.notes do if i > 0 && on_today(&n) && !is_subtask(Note_Id(i)) do append(&out, Note_Id(i))
-	return out[:]
-}
-
-today_count :: proc() -> int {
-	c := 0
-	for t in today_tasks() do if !note(t).done do c += 1
 	return c
 }
 
-// set_done ticks or unticks a task. Ticking also ticks its open subtasks;
-// unticking leaves them, since some were likely done for real.
-set_done :: proc(nid: Note_Id, done: bool) {
-	n := note(nid)
-	n.done = done
-	n.done_on = done ? db.today : 0
-	touch(n)
-	if done do for s in children(nid, .Task) do if !note(s).done do set_done(s, true)
-}
-
-// within says whether nid is ancestor or under it.
-within :: proc(nid, ancestor: Note_Id) -> bool {
-	for p := nid; p != 0; p = note(p).parent do if p == ancestor do return true
-	return false
-}
-
-// move_page puts a page under parent, before its index-th other page.
-move_page :: proc(nid, parent: Note_Id, index: int) {
-	if parent != 0 && within(parent, nid) do return
-	others := make([dynamic]Note_Id, context.temp_allocator)
-	for o in children(parent, .Page) do if o != nid do append(&others, o)
-	n := note(nid)
-	n.parent = parent
-	n.order = order_before(others[:], index)
-	touch(n)
-}
-
-// order_before is an order that sorts before the index-th of notes.
-order_before :: proc(notes: []Note_Id, index: int) -> f32 {
-	switch {
-	case len(notes) == 0:
-		return 1
-	case index <= 0:
-		return note(notes[0]).order - 1
-	case index >= len(notes):
-		return note(notes[len(notes) - 1]).order + 1
+row_free :: proc(r: ^$T) {
+	for f in reflect.struct_fields_zipped(T) {
+		if f.type.id != string do continue
+		s := (^string)(uintptr(r) + f.offset)
+		delete(s^)
+		s^ = ""
 	}
-	return (note(notes[index - 1]).order + note(notes[index]).order) / 2
 }
 
-// put_on_today puts a task on Today, at its end.
-put_on_today :: proc(nid: Note_Id) {
-	n := note(nid)
-	if on_today(n) && !n.done do return
-	n.day = db.today
-	if n.since == 0 || n.done do n.since = db.today
-	n.done = false
-	n.today_at = today_end()
-	touch(n)
+data_clone :: proc(d: ^Data, a: mem.Allocator) -> Data {
+	out: Data
+	copy_rows :: proc(dst: ^[dynamic]$T, src: [dynamic]T, a: mem.Allocator) {
+		dst^ = make([dynamic]T, 0, len(src), a)
+		for r in src do append(dst, row_clone(r, a))
+	}
+	copy_rows(&out.boards, d.boards, a)
+	copy_rows(&out.lists, d.lists, a)
+	copy_rows(&out.cards, d.cards, a)
+	copy_rows(&out.labels, d.labels, a)
+	copy_rows(&out.items, d.items, a)
+	copy_rows(&out.events, d.events, a)
+	copy_rows(&out.files, d.files, a)
+	return out
 }
 
-take_off_today :: proc(nid: Note_Id) {
-	n := note(nid)
-	n.day = 0
-	n.since = 0
-	touch(n)
+// data_set replaces the store's rows with heap copies of d's.
+data_set :: proc(d: ^Data) {
+	put :: proc(dst: ^[dynamic]$T, src: [dynamic]T) {
+		for &r in dst do row_free(&r)
+		clear(dst)
+		for r in src do append(dst, row_clone(r))
+	}
+	put(&db.boards, d.boards)
+	put(&db.lists, d.lists)
+	put(&db.cards, d.cards)
+	put(&db.labels, d.labels)
+	put(&db.items, d.items)
+	put(&db.events, d.events)
+	put(&db.files, d.files)
+	touch()
 }
 
-today_end :: proc() -> f32 {
-	m: f32 = 0
-	for &n in db.notes do if on_today(&n) do m = max(m, n.today_at)
-	for l in db.logs do if !l.deleted && l.note == 0 && l.day == db.today do m = max(m, l.order)
-	return m + 1
+// Time.
+
+now :: proc() -> Time {
+	if pinned_now != 0 do return pinned_now
+	return Time(libc.time(nil))
 }
 
-add_log :: proc(nid: Note_Id, text: string) -> int {
-	t := libc.time(nil)
-	tm := libc.localtime(&t)
-	minute := i32(tm.tm_hour * 60 + tm.tm_min)
-	order := nid == 0 ? today_end() : f32(len(note_lines(nid, db.today)))
-	append(&db.logs, Log{note = nid, day = db.today, minute = minute, text = strings.clone(text), order = order})
-	if nid != 0 do touch(note(nid))
-	else do touch()
-	return len(db.logs) - 1
+// $SV2_NOW (2026-11-15) pins the clock to noon that day, so screenshots
+// stay put.
+pinned_now: Time
+
+pin_now :: proc() {
+	s := os.get_env("SV2_NOW", context.temp_allocator)
+	if len(s) != 10 do return
+	y, _ := strconv.parse_int(s[0:4])
+	m, _ := strconv.parse_int(s[5:7])
+	d, _ := strconv.parse_int(s[8:10])
+	tm := libc.tm {
+		tm_year  = i32(y - 1900),
+		tm_mon   = i32(m - 1),
+		tm_mday  = i32(d),
+		tm_hour  = 12,
+		tm_isdst = -1,
+	}
+	pinned_now = Time(libc.mktime(&tm))
 }
 
-logs_of :: proc(nid: Note_Id) -> []int {
+@(private = "file")
+local :: proc(t: Time) -> libc.tm {
+	tt := libc.time_t(t)
+	return libc.localtime(&tt)^
+}
+
+@(private = "file")
+day_of :: proc(t: Time) -> int {
+	tm := local(t)
+	return int(tm.tm_year) * 400 + int(tm.tm_yday)
+}
+
+MONTHS := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+WEEKDAYS := [7]string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
+
+// ago says when t was: "Just now", "2h ago", "Yesterday", "Mon", "Nov 14".
+ago :: proc(t: Time) -> string {
+	n := now()
+	s := n - t
+	days := day_of(n) - day_of(t)
+	tm := local(t)
+	switch {
+	case s < 60:
+		return "Just now"
+	case s < 3600:
+		return fmt.tprintf("%dm ago", s / 60)
+	case days == 0:
+		return fmt.tprintf("%dh ago", s / 3600)
+	case days == 1:
+		return "Yesterday"
+	case days < 7 && days > 0:
+		return WEEKDAYS[tm.tm_wday]
+	case local(n).tm_year != tm.tm_year:
+		return fmt.tprintf("%s %d, %d", MONTHS[tm.tm_mon], tm.tm_mday, tm.tm_year + 1900)
+	}
+	return fmt.tprintf("%s %d", MONTHS[tm.tm_mon], tm.tm_mday)
+}
+
+// Lookups. The live rows of each kind, in their order.
+
+boards_live :: proc() -> []Board_Id {
+	out := make([dynamic]Board_Id, context.temp_allocator)
+	for b, i in db.boards do if i > 0 && !b.deleted && b.archived == 0 do append(&out, Board_Id(i))
+	slice.sort_by(out[:], proc(a, b: Board_Id) -> bool {return board(a).pos < board(b).pos})
+	return out[:]
+}
+
+lists_of :: proc(b: Board_Id) -> []List_Id {
+	out := make([dynamic]List_Id, context.temp_allocator)
+	for l, i in db.lists do if i > 0 && !l.deleted && l.archived == 0 && l.board == b do append(&out, List_Id(i))
+	slice.sort_by(out[:], proc(a, b: List_Id) -> bool {return list(a).pos < list(b).pos})
+	return out[:]
+}
+
+// Cards per list are asked for on every frame of a board, so they're kept
+// sorted and rebuilt only after a change.
+@(private = "file")
+Card_Index :: struct {
+	gen: u64,
+	ok:  bool,
+	of:  map[List_Id][dynamic]Card_Id,
+}
+
+@(private = "file")
+card_index: Card_Index
+
+cards_of :: proc(l: List_Id) -> []Card_Id {
+	ci := &card_index
+	if !ci.ok || ci.gen != db.gen {
+		for _, &v in ci.of do clear(&v)
+		for c, i in db.cards {
+			if i == 0 || c.deleted || c.archived != 0 do continue
+			if c.list not_in ci.of do ci.of[c.list] = make([dynamic]Card_Id)
+			append(&ci.of[c.list], Card_Id(i))
+		}
+		for _, &v in ci.of do slice.sort_by(v[:], proc(a, b: Card_Id) -> bool {return card(a).pos < card(b).pos})
+		ci.gen, ci.ok = db.gen, true
+	}
+	if v, ok := ci.of[l]; ok do return v[:]
+	return nil
+}
+
+board_of :: proc(c: Card_Id) -> Board_Id {
+	return list(card(c).list).board
+}
+
+labels_of :: proc(b: Board_Id) -> []Label_Id {
+	out := make([dynamic]Label_Id, context.temp_allocator)
+	for l, i in db.labels do if i > 0 && !l.deleted && l.board == b do append(&out, Label_Id(i))
+	return out[:]
+}
+
+// card_labels are the labels on a card, in the board's order.
+card_labels :: proc(c: Card_Id) -> []Label_Id {
+	out := make([dynamic]Label_Id, context.temp_allocator)
+	set := card(c).labels
+	for l in labels_of(board_of(c)) do if int(label(l).slot) in set do append(&out, l)
+	return out[:]
+}
+
+items_of :: proc(c: Card_Id) -> []int {
 	out := make([dynamic]int, context.temp_allocator)
-	for l, i in db.logs do if !l.deleted && l.note == nid do append(&out, i)
+	for it, i in db.items do if i > 0 && !it.deleted && it.card == c do append(&out, i)
+	slice.sort_by(out[:], proc(a, b: int) -> bool {return db.items[a].pos < db.items[b].pos})
+	return out[:]
+}
+
+// events_of are a card's comments and what happened to it, newest first.
+events_of :: proc(c: Card_Id) -> []int {
+	out := make([dynamic]int, context.temp_allocator)
+	for e, i in db.events do if i > 0 && !e.deleted && e.card == c do append(&out, i)
 	slice.sort_by(out[:], proc(a, b: int) -> bool {
-		la, lb := db.logs[a], db.logs[b]
-		if la.day != lb.day do return la.day > lb.day
-		if la.order != lb.order do return la.order < lb.order
-		return a < b
+		if db.events[a].at != db.events[b].at do return db.events[a].at > db.events[b].at
+		return a > b
 	})
 	return out[:]
 }
 
-find_by_title :: proc(title: string) -> Note_Id {
-	for n, i in db.notes do if i > 0 && !n.deleted && strings.equal_fold(n.title, title) do return Note_Id(i)
-	return 0
-}
-
-// backlinks finds the notes and days whose text links to nid.
-Backlink :: struct {
-	from:    Note_Id,
-	day:     Day, // for a link from a day's log line
-	excerpt: string,
-}
-
-backlinks :: proc(nid: Note_Id) -> []Backlink {
-	out := make([dynamic]Backlink, context.temp_allocator)
-	title := note(nid).title
-	if title == "" do return out[:]
-	needle := fmt.tprintf("[[%s]]", title)
-
-	// Log lines link from their day, one entry a day, newest first. A day
-	// says which tasks touched this note, or else its own line.
-	days := make([dynamic]Day, context.temp_allocator)
-	for l in db.logs {
-		if l.deleted || l.note == nid || !strings.contains(l.text, needle) do continue
-		if !slice.contains(days[:], l.day) do append(&days, l.day)
-	}
-	slice.sort_by(days[:], proc(a, b: Day) -> bool {return a > b})
-	for d in days {
-		tasks := make([dynamic]string, context.temp_allocator)
-		line := ""
-		for l in db.logs {
-			if l.deleted || l.day != d || l.note == nid || !strings.contains(l.text, needle) do continue
-			if l.note == 0 {
-				if line == "" do line = l.text
-				continue
-			}
-			t := note(l.note)
-			append(&tasks, t.done && t.done_on == d ? fmt.tprintf("%s, done", t.title) : t.title)
-		}
-		ex := len(tasks) > 0 ? strings.join(tasks[:], " · ", context.temp_allocator) : line
-		append(&out, Backlink{day = d, excerpt = unmark(ex)})
-	}
-
-	for n, i in db.notes {
-		if i == 0 || n.deleted || Note_Id(i) == nid do continue
-		if at := strings.index(n.body, needle); at >= 0 {
-			lo, hi := para_range(n.body, at)
-			ex := strip_prefix(n.body[lo:hi])
-			if dot := strings.index(ex, ". "); dot >= 0 do ex = ex[:dot]
-			append(&out, Backlink{from = Note_Id(i), excerpt = unmark(ex)})
-		}
-	}
+files_of :: proc(c: Card_Id) -> []int {
+	out := make([dynamic]int, context.temp_allocator)
+	for f, i in db.files do if i > 0 && !f.deleted && f.card == c do append(&out, i)
 	return out[:]
 }
 
-strip_prefix :: proc(s: string) -> string {
-	_, pre, _ := para_kind(s)
-	if pre >= len(s) do return s
-	return s[pre:]
+Card_Counts :: struct {
+	done, items, comments, files: int,
 }
 
-// Days.
-
-days_from_civil :: proc(y_, m, d: int) -> Day {
-	y := m <= 2 ? y_ - 1 : y_
-	era := (y >= 0 ? y : y - 399) / 400
-	yoe := y - era * 400
-	mp := (m + 9) % 12
-	doy := (153 * mp + 2) / 5 + d - 1
-	doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
-	return Day(era * 146097 + doe - 719468)
-}
-
-civil :: proc(day: Day) -> (y, m, d: int) {
-	z := int(day) + 719468
-	era := (z >= 0 ? z : z - 146096) / 146097
-	doe := z - era * 146097
-	yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-	y = yoe + era * 400
-	doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
-	mp := (5 * doy + 2) / 153
-	d = doy - (153 * mp + 2) / 5 + 1
-	m = mp < 10 ? mp + 3 : mp - 9
-	if m <= 2 do y += 1
+card_counts :: proc(c: Card_Id) -> (n: Card_Counts) {
+	for it, i in db.items {
+		if i == 0 || it.deleted || it.card != c do continue
+		n.items += 1
+		if it.done do n.done += 1
+	}
+	for e, i in db.events do if i > 0 && !e.deleted && e.card == c && e.kind == .Comment do n.comments += 1
+	for f, i in db.files do if i > 0 && !f.deleted && f.card == c do n.files += 1
 	return
 }
 
-WEEKDAYS := [7]string{"Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"}
-MONTHS := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
-
-weekday :: proc(day: Day) -> string {
-	return WEEKDAYS[((int(day) % 7) + 7) % 7]
+// cover_of is the image shown over a card, or "".
+cover_of :: proc(c: Card_Id) -> string {
+	f := int(card(c).cover)
+	if f <= 0 || f >= len(db.files) do return ""
+	file := db.files[f]
+	if file.deleted || file.kind != .Image do return ""
+	return file.path
 }
 
-// "Nov 7"
-day_short :: proc(day: Day) -> string {
-	_, m, d := civil(day)
-	return fmt.tprintf("%s %d", MONTHS[m - 1], d)
-}
-
-// "Sat, Nov 7"
-day_label :: proc(day: Day) -> string {
-	return fmt.tprintf("%s, %s", weekday(day)[:3], day_short(day))
-}
-
-// "Saturday, Nov 7"
-day_long :: proc(day: Day) -> string {
-	return fmt.tprintf("%s, %s", weekday(day), day_short(day))
-}
-
-// The real date, or $SV2_TODAY (2026-11-07), so screenshots stay put.
-current_day :: proc() -> Day {
-	if s := os.get_env("SV2_TODAY", context.temp_allocator); len(s) == 10 {
-		y, _ := strconv.parse_int(s[0:4])
-		m, _ := strconv.parse_int(s[5:7])
-		d, _ := strconv.parse_int(s[8:10])
-		return days_from_civil(y, m, d)
+// pos_before is a position that sorts before the index-th of positions.
+pos_before :: proc(ps: []f32, index: int) -> f32 {
+	switch {
+	case len(ps) == 0:
+		return 1
+	case index <= 0:
+		return ps[0] - 1
+	case index >= len(ps):
+		return ps[len(ps) - 1] + 1
 	}
-	t := libc.time(nil)
-	tm := libc.localtime(&t)
-	return days_from_civil(int(tm.tm_year) + 1900, int(tm.tm_mon) + 1, int(tm.tm_mday))
+	return (ps[index - 1] + ps[index]) / 2
 }
 
-clock :: proc(minute: i32) -> string {
-	return fmt.tprintf("%02d:%02d", minute / 60, minute % 60)
-}
+// Changes.
 
-// insert_after makes an empty note of kind right after another, among its
-// siblings.
-insert_after :: proc(after: Note_Id, kind: Kind) -> Note_Id {
-	parent, order := note(after).parent, note(after).order
-	next := order + 2
-	for c in children(parent, kind) {
-		if note(c).order > order {
-			next = note(c).order
-			break
-		}
-	}
-	nid := new_note(kind, parent, "")
-	note(nid).order = (order + next) / 2
+new_board :: proc(title: string) -> Board_Id {
+	ps := board_positions(0)
+	append(&db.boards, Board{title = strings.clone(title), pos = pos_before(ps, len(ps))})
 	touch()
-	return nid
+	return Board_Id(len(db.boards) - 1)
+}
+
+@(private = "file")
+board_positions :: proc(skip: Board_Id) -> []f32 {
+	out := make([dynamic]f32, context.temp_allocator)
+	for b in boards_live() do if b != skip do append(&out, board(b).pos)
+	return out[:]
+}
+
+move_board :: proc(b: Board_Id, index: int) {
+	board(b).pos = pos_before(board_positions(b), index)
+	touch()
+}
+
+new_list :: proc(b: Board_Id, title: string) -> List_Id {
+	ps := list_positions(b, 0)
+	append(&db.lists, List{board = b, title = strings.clone(title), pos = pos_before(ps, len(ps))})
+	touch()
+	return List_Id(len(db.lists) - 1)
+}
+
+@(private = "file")
+list_positions :: proc(b: Board_Id, skip: List_Id) -> []f32 {
+	out := make([dynamic]f32, context.temp_allocator)
+	for l in lists_of(b) do if l != skip do append(&out, list(l).pos)
+	return out[:]
+}
+
+move_list :: proc(l: List_Id, index: int) {
+	list(l).pos = pos_before(list_positions(list(l).board, l), index)
+	touch()
+}
+
+new_card :: proc(l: List_Id, title: string) -> Card_Id {
+	ps := card_positions(l, 0)
+	t := now()
+	append(&db.cards, Card{list = l, title = strings.clone(title), pos = pos_before(ps, len(ps)), created = t})
+	c := Card_Id(len(db.cards) - 1)
+	activity(c, fmt.tprintf("Added to %s", untitled(list(l).title)))
+	touch()
+	return c
+}
+
+@(private = "file")
+card_positions :: proc(l: List_Id, skip: Card_Id) -> []f32 {
+	out := make([dynamic]f32, context.temp_allocator)
+	for c in cards_of(l) do if c != skip do append(&out, card(c).pos)
+	return out[:]
+}
+
+// move_card puts a card into list l before its index-th other card.
+move_card :: proc(c: Card_Id, l: List_Id, index: int) {
+	from := card(c).list
+	card(c).pos = pos_before(card_positions(l, c), index)
+	card(c).list = l
+	if from != l do activity(c, fmt.tprintf("Moved from %s to %s", untitled(list(from).title), untitled(list(l).title)))
+	touch()
+}
+
+activity :: proc(c: Card_Id, text: string) {
+	append(&db.events, Event{card = c, kind = .Activity, text = strings.clone(text), at = now()})
+	touch()
+}
+
+add_comment :: proc(c: Card_Id, text: string) {
+	append(&db.events, Event{card = c, kind = .Comment, text = strings.clone(text), at = now()})
+	touch()
+}
+
+add_item :: proc(c: Card_Id, text: string) -> int {
+	ps := make([dynamic]f32, context.temp_allocator)
+	for i in items_of(c) do append(&ps, db.items[i].pos)
+	append(&db.items, Item{card = c, text = strings.clone(text), pos = pos_before(ps[:], len(ps))})
+	touch()
+	return len(db.items) - 1
+}
+
+move_item :: proc(it: int, index: int) {
+	ps := make([dynamic]f32, context.temp_allocator)
+	for i in items_of(db.items[it].card) do if i != it do append(&ps, db.items[i].pos)
+	db.items[it].pos = pos_before(ps[:], index)
+	touch()
+}
+
+// new_label makes a label on board b in the next free slot and colour.
+new_label :: proc(b: Board_Id, name: string) -> Label_Id {
+	used: Label_Set
+	n := 0
+	for l in labels_of(b) {
+		used += {int(label(l).slot)}
+		n += 1
+	}
+	slot := 0
+	for slot < 63 && (slot in used) do slot += 1
+	tints := [?]Tint{.Sky, .Amber, .Green, .Pink, .Red, .Gray}
+	append(&db.labels, Label{board = b, slot = u8(slot), name = strings.clone(name), tint = tints[n % len(tints)]})
+	touch()
+	return Label_Id(len(db.labels) - 1)
+}
+
+delete_label :: proc(l: Label_Id) {
+	lb := label(l)
+	for &c, i in db.cards do if i > 0 && list(c.list).board == lb.board do c.labels -= {int(lb.slot)}
+	lb.deleted = true
+	touch()
+}
+
+toggle_label :: proc(c: Card_Id, l: Label_Id) {
+	s := int(label(l).slot)
+	if s in card(c).labels do card(c).labels -= {s}
+	else do card(c).labels += {s}
+	touch()
+}
+
+// Archiving and deleting.
+
+Archived_Kind :: enum u8 {
+	Board,
+	List,
+	Card,
+}
+
+Archived :: struct {
+	kind: Archived_Kind,
+	id:   i32,
+	at:   Time,
+}
+
+// archived lists what's archived, the latest first.
+archived :: proc() -> []Archived {
+	out := make([dynamic]Archived, context.temp_allocator)
+	for b, i in db.boards do if i > 0 && !b.deleted && b.archived != 0 do append(&out, Archived{.Board, i32(i), b.archived})
+	for l, i in db.lists do if i > 0 && !l.deleted && l.archived != 0 && !board(l.board).deleted do append(&out, Archived{.List, i32(i), l.archived})
+	for c, i in db.cards {
+		if i == 0 || c.deleted || c.archived == 0 do continue
+		l := list(c.list)
+		if l.deleted || board(l.board).deleted do continue
+		append(&out, Archived{.Card, i32(i), c.archived})
+	}
+	slice.sort_by(out[:], proc(a, b: Archived) -> bool {return a.at > b.at})
+	return out[:]
+}
+
+archive_board :: proc(b: Board_Id) {board(b).archived = now(); touch()}
+archive_list :: proc(l: List_Id) {list(l).archived = now(); touch()}
+archive_card :: proc(c: Card_Id) {card(c).archived = now(); touch()}
+
+restore :: proc(a: Archived) {
+	switch a.kind {
+	case .Board:
+		board(Board_Id(a.id)).archived = 0
+	case .List:
+		list(List_Id(a.id)).archived = 0
+	case .Card:
+		c := Card_Id(a.id)
+		card(c).archived = 0
+		// Its list may be archived too: it comes back with the card.
+		list(card(c).list).archived = 0
+		board(board_of(c)).archived = 0
+	}
+	touch()
+}
+
+// delete_for_good drops a row and what's in it. Text goes at once; the
+// slot stays, so indexes hold.
+delete_for_good :: proc(a: Archived) {
+	switch a.kind {
+	case .Board:
+		b := Board_Id(a.id)
+		for &l, i in db.lists do if l.board == b do drop_list(List_Id(i))
+		for &l in db.labels do if l.board == b do l.deleted = true
+		drop(&db.boards[b])
+	case .List:
+		drop_list(List_Id(a.id))
+	case .Card:
+		drop_card(Card_Id(a.id))
+	}
+	touch()
+}
+
+@(private = "file")
+drop :: proc(r: ^$T) {
+	row_free(r)
+	r.deleted = true
+}
+
+@(private = "file")
+drop_list :: proc(l: List_Id) {
+	for &c, i in db.cards do if i > 0 && c.list == l do drop_card(Card_Id(i))
+	drop(list(l))
+}
+
+@(private = "file")
+drop_card :: proc(c: Card_Id) {
+	for &it in db.items do if it.card == c do drop(&it)
+	for &e in db.events do if e.card == c do drop(&e)
+	for &f in db.files do if f.card == c do drop(&f)
+	drop(card(c))
+}
+
+// card_path is where a card is: "Work › Doing".
+card_path :: proc(c: Card_Id) -> string {
+	l := list(card(c).list)
+	return fmt.tprintf("%s › %s", untitled(board(l.board).title), untitled(l.title))
+}
+
+index_fold :: proc(s, q: string) -> int {
+	if len(q) == 0 || len(q) > len(s) do return -1
+	for i in 0 ..= len(s) - len(q) do if strings.equal_fold(s[i:i + len(q)], q) do return i
+	return -1
 }

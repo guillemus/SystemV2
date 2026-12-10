@@ -1,8 +1,8 @@
 [tools]
 odin = "dev-2026-12"
 
-# SV2_DB picks the store (default ~/Library/Application Support/SystemV2/notes.db),
-# SV2_SEED fills an empty one, SV2_TODAY pins the date, SV2_SIZE fixes the window (WxH).
+# SV2_DB picks the store (default ~/Library/Application Support/SystemV2/boards.db),
+# SV2_SEED fills an empty one, SV2_NOW pins the date, SV2_SIZE fixes the window (WxH).
 [env]
 # dui, the UI library, checked out next to this repo.
 LIBS = "-collection:libs={{config_root}}/../dui/build/dist"
@@ -38,6 +38,11 @@ description = "Build the optimized app, which is also the CLI, into build/system
 depends = ["build:sqlite"]
 run = 'odin build src -out:build/systemv2 -o:speed "$LIBS"'
 
+[tasks."build:fast"]
+description = "Build optimized but in separate modules into build/systemv2-fast: quicker to build, a bit slower to run"
+depends = ["build:sqlite"]
+run = 'odin build src -out:build/systemv2-fast -o:speed -use-separate-modules "$LIBS"'
+
 [tasks."build:dev"]
 description = "Build unoptimized into build/systemv2-dev"
 depends = ["build:sqlite"]
@@ -59,7 +64,7 @@ description = "Package the optimized app into build/SystemV2.app"
 depends = ["build", "build:icon"]
 run = "tools/bundle.nu"
 
-# Development runs on build/dev.db, filled with the sample notes the first time.
+# Development runs on build/dev.db, filled with the sample boards the first time.
 [tasks.dev]
 description = "Build unoptimized and open it on the dev store"
 depends = ["build:dev"]
@@ -67,7 +72,7 @@ env = { SV2_DB = "{{config_root}}/build/dev.db", SV2_SEED = "sample" }
 run = "./build/systemv2-dev"
 
 [tasks."db:seed"]
-description = "Refill the dev store: mise run db:seed [sample|empty|stale|big|edge]"
+description = "Refill the dev store: mise run db:seed [sample|empty|big|edge]"
 depends = ["build:dev"]
 env = { SV2_DB = "{{config_root}}/build/dev.db" }
 run = "./build/systemv2-dev seed ${usage_scenario:-sample}"
@@ -93,9 +98,9 @@ depends = ["build:app"]
 run = "tools/install.nu"
 
 [tasks."app:install:fast"]
-description = "Like app:install, with an unoptimized build: quick to build, slower to run"
-depends = ["build:dev", "build:icon"]
-run = ["tools/bundle.nu build/systemv2-dev", "tools/install.nu"]
+description = "Like app:install, with the build:fast binary"
+depends = ["build:fast", "build:icon"]
+run = ["tools/bundle.nu build/systemv2-fast", "tools/install.nu"]
 
 [tasks."app:link"]
 description = "Link ~/.local/bin/systemv2 to build/systemv2"

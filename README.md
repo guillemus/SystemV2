@@ -2,30 +2,27 @@
 
 # SystemV2
 
-A small notes app for one person. Notes inside notes, a Today list with its
-history, a board of lists, and search. Native on macOS, drawn with the
+Trello-style boards for one person. Native on macOS, drawn with the
 [dui](../dui) immediate-mode UI library, stored in one SQLite file.
 
-- **Notes** nest in a tree in the sidebar. `[[title]]` links one note from
-  another, and a note shows what links to it.
-- **Today** is a list of lines and tasks. Tasks stay on it until they're done;
-  past days fold under History, in the order they were written.
-- **Boards** are lists of cards, as columns or one table. Cards drag between
-  lists; each list scrolls on its own, and the board scrolls sideways with a
-  trackpad, Shift and the wheel, or its scrollbar. A card opens as a page with
-  its subtasks, notes and log.
-- **Search** with ⌘K over tasks, notes and days.
+- **Boards** show as tiles with a live miniature. Drag to reorder.
+- **A board** is its lists of cards and nothing else. Cards drag between
+  lists, lists drag by their header.
+- **A card** opens over its board: labels, description, checklist, files,
+  comments and what happened to it. Drop images, videos, files or folders on
+  it; they're linked where they lie, not copied.
+- **Search** with ⌘K over cards, comments and file names on every board.
+- **Archived** keeps boards, lists and cards put away, to restore or delete.
 
-Right-click anything (a note, a board, a list, a card, a line) for what can be
-done to it: open, rename, add inside, put on Today, move, delete. Every change
-can be undone with ⌘Z and redone with ⇧⌘Z while the app stays open.
+Every change can be undone with ⌘Z and redone with ⇧⌘Z while the app stays
+open.
 
 ## Run
 
 Needs Odin (see `mise.toml`) and dui checked out and built in `../dui`.
 
 ```sh
-mise run dev        # unoptimized, on build/dev.db with sample notes
+mise run dev        # unoptimized, on build/dev.db with sample boards
 mise run open:main  # optimized, on your real store
 ```
 
@@ -33,71 +30,55 @@ mise run open:main  # optimized, on your real store
 `~/.local/bin` and the agent skill in `~/.agents/skills` and
 `~/.claude/skills`; run it again to update. Quit the app first.
 
-Notes live in `~/Library/Application Support/SystemV2/notes.db`, which starts
-empty. `mise run build:app` makes a double-clickable `build/SystemV2.app`.
-`mise run db:seed stale` (or `empty`, `big`, `edge`) refills `build/dev.db`
-with another scenario. `SV2_DB=:memory:` runs on a
-throwaway database and `SV2_TODAY=2026-11-07` pins the date.
+Boards live in `~/Library/Application Support/SystemV2/boards.db`. On first
+run it imports the old `notes.db` next to it, if there is one: lists and open
+tasks become cards, done tasks come over archived.
+`mise run db:seed empty` (or `sample`, `big`, `edge`) refills `build/dev.db`.
+`SV2_DB=:memory:` runs on a throwaway database and `SV2_NOW=2026-11-17` pins
+the date.
 
 ## Command line
 
 `systemv2 COMMAND` reads and changes the same store, for you or an agent:
 
 ```sh
-systemv2 ls                      # today, unfiled tasks, boards and lists, pages
-systemv2 ls today --json
-systemv2 add task "call the bank" --today
-systemv2 mv "call the bank" Errands
-systemv2 done 87
-systemv2 sql "select title from notes where kind = 3 and done = 0"
-systemv2 --help                  # commands; systemv2 ls --help for one
+systemv2 ls                      # boards and their lists
+systemv2 ls Work --json
+systemv2 add card Doing "Call the bank"
+systemv2 mv "call the bank" Waiting
+systemv2 check c12 1
+systemv2 attach c12 ~/Desktop/shot.png
+systemv2 --help                  # commands; systemv2 add --help for one
 ```
 
 `skills/systemv2` is an agent skill that points agents to the CLI.
 
 While the app is open, commands go to it over a socket next to the database
-(`notes.db.sock`) and show up at once; otherwise they open the store
-themselves. The app locks the file while it runs, so a write from anywhere
-else fails instead of getting lost.
+(`boards.db.sock`) and show up at once; otherwise they open the store
+themselves.
 
 ## Keys
 
 | | |
 |---|---|
-| ⌘K or / | Search |
-| ⌘N or N | New note |
+| ⌘K | Search |
 | ⌘Z | Undo: typing in the current field first, then any earlier change |
 | ⇧⌘Z or ⌘Y | Redo |
-| ⌘1 | Today |
-| ⌘← ⌘→ | Back, forward |
-| ⌃⌘F | Leave or enter full screen |
-| Esc | Close search or a menu, or leave a page |
-
-Today reads as one outline: ↑ ↓ move between rows, Enter splits a row (an
-empty task becomes a plain line), ⌫ at the start of a row moves up and on an
-empty row deletes it, Tab and ⇧Tab indent, ⌘Enter ticks, ⌥⇧↑ ⌥⇧↓ move a row,
-⇧Enter opens a task with the caret in its notes.
-
-Drag across rows, press ⇧↑ ⇧↓ at a row's edge, or ⌘A twice to select several.
-Then ⌘C copies them, ⌘X cuts, ⌫ takes them off Today, ⌘Enter ticks them and Esc
-lets go. Tasks that live on a board stay there.
-
-Writing: `[ ]` on Today makes a task, `[[` links a note or task
-anywhere, `**bold**`, `*italic*`, `` `code` ``, `- ` lists, `> ` quotes and
-`# ` headings. ⌘B and ⌘I wrap the selection. Mac text keys work as
-everywhere else: ⌥ and ⌘ arrows, ⌥⌫, ⌘⌫, the Control keys (A, E, K, F, B, N,
-P, D, H), undo a word at a time.
+| Esc | Close search, a menu, the labels or the card |
+| ← → | Step through a card's images and videos in the viewer |
+| ⌘↵ | Save a description |
 
 ## Code
 
 `src/`, one package:
 
-- `main.odin`: the frame. `look.odin`: colors, fonts, icons and small
-  widgets. `edit.odin`: text fields and rich text.
-- `model.odin`, `db.odin`, `seed.odin`: notes, logs and their storage.
-- `app.odin`, `shell.odin`, `today.odin`, `board.odin`, `page.odin`,
-  `search.odin`: the screens. `menu.odin`: the right-click menu.
-  `move.odin`: moving a task to a list. `history.odin`: undo and redo.
+- `main.odin`: app state, navigation and the frame. `look.odin`: colors,
+  fonts, icons and small widgets. `edit.odin`: text fields.
+- `model.odin`, `db.odin`, `seed.odin`: boards, lists, cards and their
+  storage.
+- `boards.odin` (Boards and Archived), `board.odin`, `card.odin`,
+  `viewer.odin`, `search.odin`: the screens. `files.odin`: attaching and
+  opening files. `history.odin`: undo and redo.
 - `cli.odin`: the command line and its socket.
 
 `mise run test:shots` renders each screen hidden with dui's test harness into

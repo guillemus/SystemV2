@@ -5,35 +5,57 @@ import "core:hash"
 import "core:strings"
 import "libs:dui"
 
-// The app's look: its colors, fonts, dui styles, icons, and the small parts
-// every screen is made of.
+// The look: the SystemV2 theme from the designs, fonts, icons and the small
+// parts every screen is made of. Black and white; colour only on labels.
 
 Color :: dui.Color
 Vec2 :: dui.Vec2
 Rect :: dui.Rect
 Id :: dui.Id
 
-BG :: Color{0x0c, 0x0d, 0x10, 255}
-SURFACE :: Color{0x13, 0x14, 0x19, 255}
-CARD :: Color{0x1a, 0x1b, 0x21, 255}
-CARD_HOVER :: Color{0x1f, 0x20, 0x28, 255}
-RAISED :: Color{0x20, 0x22, 0x2a, 255}
-MENU_HOVER :: Color{0x23, 0x25, 0x2d, 255}
-LINE :: Color{0x26, 0x28, 0x2f, 255}
-TEXT :: Color{0xe8, 0xe9, 0xed, 255}
-MUTED :: Color{0x8b, 0x8e, 0x99, 255}
-FAINT :: Color{0x5d, 0x60, 0x69, 255}
-BOX :: Color{0x5a, 0x5d, 0x67, 255}
-ACCENT :: Color{0x8b, 0x7c, 0xf6, 255}
-ACCENT_HOVER :: Color{0x9a, 0x8d, 0xf7, 255}
-GREEN :: Color{0x3e, 0xcf, 0x8e, 255}
-LINK :: Color{0xc9, 0xc1, 0xff, 255}
-HOVER :: Color{0x17, 0x18, 0x1e, 255}
-SELECTION :: Color{139, 124, 246, 82}
-SHADOW :: Color{0, 0, 0, 130}
+BG :: Color{0x0a, 0x0a, 0x0a, 255}
+MUTED_BG :: Color{0x10, 0x10, 0x10, 255}
+CARD :: Color{0x14, 0x14, 0x14, 255}
+CARD_HOVER :: Color{0x19, 0x19, 0x19, 255}
+POPOVER :: Color{0x17, 0x17, 0x17, 255}
+SECONDARY :: Color{0x1f, 0x1f, 0x1f, 255}
+ACCENT :: Color{0x26, 0x26, 0x26, 255}
+BORDER :: Color{0x24, 0x24, 0x24, 255}
+INPUT :: Color{0x30, 0x30, 0x30, 255}
+FG :: Color{0xed, 0xed, 0xed, 255}
+MUTED :: Color{0x8a, 0x8a, 0x8a, 255}
+SECONDARY_FG :: Color{0xc9, 0xc9, 0xc9, 255}
+PRIMARY :: FG
+PRIMARY_HOVER :: Color{0xff, 0xff, 0xff, 255}
+RING :: FG
+SELECTION :: Color{0xed, 0xed, 0xed, 60}
+POP_SHADOW :: dui.Shadow {
+	color  = {0, 0, 0, 140},
+	offset = {0, 16},
+	blur   = 40,
+}
+SHEET_SHADOW :: dui.Shadow {
+	color  = {0, 0, 0, 153},
+	offset = {0, 30},
+	blur   = 80,
+}
 
-hex :: proc(v: u32, a: f32 = 1) -> Color {
-	return {u8(v >> 16), u8(v >> 8), u8(v), u8(a * 255)}
+Tint :: enum u8 {
+	Gray,
+	Amber,
+	Sky,
+	Green,
+	Pink,
+	Red,
+}
+
+TINTS := [Tint]Color {
+	.Gray  = {0xa3, 0xa3, 0xa3, 255},
+	.Amber = {0xf5, 0xa5, 0x24, 255},
+	.Sky   = {0x38, 0xbd, 0xf8, 255},
+	.Green = {0x34, 0xd3, 0x99, 255},
+	.Pink  = {0xf4, 0x72, 0xb6, 255},
+	.Red   = {0xef, 0x4b, 0x5a, 255},
 }
 
 with_alpha :: proc(c: Color, a: f32) -> Color {
@@ -46,56 +68,36 @@ id :: proc(name: string, n: int = 0) -> Id {
 	return Id(h ~ (u64(n) * 0x9E3779B97F4A7C15) | 1)
 }
 
-id2 :: proc(name: string, a, b: int) -> Id {
-	return id(name, a * 100003 + b)
-}
-
-// Fonts. dui's Bold is Inter SemiBold, the designs' usual heavy weight;
-// Inter Bold is its own font, for the big titles.
+// Fonts: Inter at 400, 500 and 600, the designs' weights.
 
 FONT_DATA := [?][]u8 {
 	#load("../assets/fonts/Inter-Regular.ttf"),
 	#load("../assets/fonts/Inter-Medium.ttf"),
 	#load("../assets/fonts/Inter-SemiBold.ttf"),
-	#load("../assets/fonts/Inter-Bold.ttf"),
-	#load("../assets/fonts/JetBrainsMono-Regular.ttf"),
-	#load("../assets/fonts/Inter-MediumItalic.ttf"),
 }
 
-font_bold: dui.Font
-
 load_fonts :: proc(ui: ^dui.UI, renderer: ^dui.Renderer, _: rawptr) {
-	names := [?]string {
-		"inter-regular",
-		"inter-medium",
-		"inter-semibold",
-		"inter-bold",
-		"jetbrains-mono",
-		"inter-medium-italic",
-	}
-	weights := [?]int{400, 500, 600, 700, 400, 500}
+	names := [?]string{"inter-regular", "inter-medium", "inter-semibold"}
+	weights := [?]int{400, 500, 600}
 	f: [len(FONT_DATA)]dui.Font
-	for data, i in FONT_DATA do f[i] = dui.font_load_bytes(renderer, names[i], data, weights[i], i == 5)
+	for data, i in FONT_DATA do f[i] = dui.font_load_bytes(renderer, names[i], data, weights[i], false)
 	ui.fonts = {
 		regular     = f[0],
 		medium      = f[1],
 		bold        = f[2],
-		mono        = f[4],
-		italic      = f[5],
-		bold_italic = f[5],
+		mono        = f[0],
+		italic      = f[0],
+		bold_italic = f[2],
 	}
-	font_bold = f[3]
 }
 
 W :: enum u8 {
 	Regular,
 	Medium,
 	Semibold,
-	Bold,
 }
 
-// ts is a text style: size, color, weight and line height times the size.
-ts :: proc(size: f32, color: Color, w := W.Regular, lh: f32 = 1.2) -> dui.Text_Style {
+ts :: proc(size: f32, color: Color, w := W.Regular, lh: f32 = 1.3) -> dui.Text_Style {
 	s := dui.Text_Style {
 		size        = size,
 		color       = color,
@@ -108,20 +110,17 @@ ts :: proc(size: f32, color: Color, w := W.Regular, lh: f32 = 1.2) -> dui.Text_S
 		s.weight = .Medium
 	case .Semibold:
 		s.weight = .Bold
-	case .Bold:
-		s.font = font_bold
-		s.weight = .Bold
 	}
 	return s
 }
 
-// txt is one line of text, or a paragraph that wraps when width is set.
+// txt is one line of text, or a paragraph that wraps when wrap is set.
 txt :: proc(
 	s: string,
 	size: f32,
 	color: Color,
 	w := W.Regular,
-	lh: f32 = 1.2,
+	lh: f32 = 1.3,
 	width: dui.Size = {},
 	wrap := false,
 	key: u64 = 0,
@@ -135,7 +134,6 @@ txt :: proc(
 			size = st.size,
 			color = st.color,
 			weight = st.weight,
-			font = st.font,
 			line_height = st.line_height,
 			nowrap = !wrap,
 			ellipsis = !wrap && width != {},
@@ -146,10 +144,6 @@ txt :: proc(
 	)
 }
 
-upper :: proc(s: string) -> string {
-	return strings.to_upper(s, context.temp_allocator)
-}
-
 untitled :: proc(s: string) -> string {
 	return s == "" ? "Untitled" : s
 }
@@ -157,78 +151,45 @@ untitled :: proc(s: string) -> string {
 styles :: proc() -> dui.Styles {
 	s := dui.default_styles()
 	s.background = BG
-	s.text = ts(13, TEXT)
+	s.text = ts(13, FG)
 	s.selection = SELECTION
-	s.focus_ring.color = with_alpha(ACCENT, 0.7)
+	s.focus_ring.color = with_alpha(RING, 0.5)
+	s.drag.fade = 0.95
 	s.muted.color = MUTED
-	s.divider.color = LINE
-	s.drag.lift.shadow = {
-		color  = {0, 0, 0, 150},
-		offset = {0, 16},
-		blur   = 36,
-	}
+	s.divider.color = BORDER
 
-	v := &s.button.variants
-	v[.Default] = {
-		fill         = SURFACE,
-		border       = LINE,
+	m := &s.menu
+	m.panel = {
+		fill         = POPOVER,
+		border       = BORDER,
 		border_width = 1,
-		hover        = RAISED,
-		pressed      = MENU_HOVER,
+		radius       = 10,
+		shadow       = POP_SHADOW,
+		padding      = dui.all(6),
 	}
-	v[.Outline] = v[.Default]
-	v[.Primary] = {
-		fill  = ACCENT,
-		text  = BG,
-		hover = ACCENT_HOVER,
-	}
-	v[.Secondary] = {
-		fill  = SURFACE,
-		hover = RAISED,
-	}
-	v[.Ghost] = {
-		text       = MUTED,
-		hover      = RAISED,
-		hover_text = TEXT,
-		pressed    = MENU_HOVER,
-	}
-	v[.Link] = {
-		text = LINK,
-	}
+	m.min_width = 200
+	m.item_height = 30
+	m.item_padding = {8, 0, 8, 0}
+	m.item_radius = 6
+	m.item_gap = 10
+	m.item_text = ts(13, SECONDARY_FG)
+	m.highlight = ACCENT
+	m.danger = SECONDARY_FG
+	m.icon = MUTED
+	m.icon_hover = FG
+	m.separator = BORDER
+	m.label = ts(11, MUTED, .Semibold)
 
-	s.kbd.surface.fill = RAISED
-	s.kbd.surface.border = {}
-	s.kbd.text.color = MUTED
+	s.popover.surface = m.panel
+	s.tooltip.surface.fill = ACCENT
+	s.tooltip.text.color = FG
 
-	popup := &s.menu.panel
-	popup.fill = CARD
-	popup.border = LINE
-	popup.shadow = {
-		color  = {0, 0, 0, 120},
-		offset = {0, 12},
-		blur   = 32,
-	}
-	s.menu.highlight = MENU_HOVER
-	s.menu.chevron = MUTED
-	s.menu.shortcut.color = FAINT
-	s.menu.separator = LINE
-	s.menu.label.color = FAINT
-	s.menu.icon = MUTED
-	s.popover.surface.fill = CARD
-	s.popover.surface.border = LINE
-	s.popover.surface.shadow = popup.shadow
-	s.dialog.scrim = {0, 0, 0, 115}
-	s.dialog.panel.fill = CARD
-	s.dialog.panel.border = LINE
-	s.tooltip.surface.fill = RAISED
-	s.tooltip.text.color = TEXT
-
-	s.field.fill = SURFACE
-	s.field.border = LINE
-	s.field.focus_border = with_alpha(ACCENT, 0.6)
+	s.field.fill = CARD
+	s.field.border = INPUT
+	s.field.focus_border = RING
 	s.field.ring = {}
-	s.field.placeholder = FAINT
-	s.field.caret = TEXT
+	s.field.placeholder = MUTED
+	s.field.caret = FG
 	s.field.selection = SELECTION
 	s.field.selection_unfocused = with_alpha(SELECTION, 0.5)
 
@@ -238,131 +199,101 @@ styles :: proc() -> dui.Styles {
 	return s
 }
 
-// Icons: the designs' SVG strokes on a 24-unit grid, Lucide's style. Each is
-// kept as its elements ("p:" a path, "c:" a circle, "r:" a rounded rect, "f:"
-// a filled dot) and turned into markup drawn in the current color.
+// Icons: the designs' strokes on a 24-unit grid, drawn in the current color.
 
 Icon :: enum u8 {
 	Search,
 	Plus,
-	Chevron_Down,
-	Chevron_Right,
+	Dots,
 	Board,
-	Note,
-	Note_Lines,
-	Note_Bare,
+	Comment,
+	Text,
+	Checklist,
+	X,
+	Move,
+	Archive,
+	Clip,
+	Image,
+	Video,
 	Folder,
-	Sun,
+	File,
+	Play,
+	Back,
+	Next,
+	Pencil,
 	Check,
-	Subtasks,
-	Table,
-	Expand,
-	Close,
-	More,
 	Trash,
+	Finder,
+	Restore,
 }
 
 @(private = "file")
-Icon_Def :: struct {
-	svg:       string,
-	round_cap: bool,
-}
-
-@(private = "file")
-ICONS := [Icon]Icon_Def {
-	.Search        = {"c:11 11 7;p:m20 20-3.5-3.5", true},
-	.Plus          = {"p:M12 5v14M5 12h14", true},
-	.Chevron_Down  = {"p:m6 9 6 6 6-6", true},
-	.Chevron_Right = {"p:m9 6 6 6-6 6", true},
-	.Board         = {"r:3 3 18 18 2;p:M8 7v7M12 7v4M16 7v9", false},
-	.Note          = {
-		"p:M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z;p:M14 2v5h5M8 13h8M8 17h8M8 9h2",
-		false,
-	},
-	.Note_Lines    = {"p:M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z;p:M14 2v5h5M8 13h8M8 17h8", false},
-	.Note_Bare     = {"p:M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z", false},
-	.Folder        = {
-		"p:M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
-		false,
-	},
-	.Sun           = {
-		"c:12 12 4;p:M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4",
-		true,
-	},
-	.Check         = {"p:M5 12l5 5 9-10", true},
-	.Subtasks      = {"p:M11 6h10M11 12h10M11 18h10M3 6l1.5 1.5L7 5M3 12l1.5 1.5L7 11", true},
-	.Table         = {"r:3 3 18 18 2;p:M3 9h18M3 15h18M9 3v18", false},
-	.Expand        = {"p:M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7", true},
-	.Close         = {"p:M6 6l12 12M18 6 6 18", true},
-	.More          = {"f:5 12 1.5;f:12 12 1.5;f:19 12 1.5", false},
-	.Trash         = {
-		"p:M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6",
-		true,
-	},
+ICONS := [Icon]string {
+	.Search    = `<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>`,
+	.Plus      = `<path d="M5 12h14M12 5v14"/>`,
+	.Dots      = `<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>`,
+	.Board     = `<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 7v7M12 7v4M16 7v9"/>`,
+	.Comment   = `<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>`,
+	.Text      = `<path d="M4 6h16M4 12h16M4 18h10"/>`,
+	.Checklist = `<path d="m3 7 2 2 4-4M3 17l2 2 4-4M13 7h8M13 17h8"/>`,
+	.X         = `<path d="M6 6l12 12M18 6 6 18"/>`,
+	.Move      = `<path d="M5 12h14M13 6l6 6-6 6"/>`,
+	.Archive   = `<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>`,
+	.Clip      = `<path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/>`,
+	.Image     = `<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>`,
+	.Video     = `<rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 6-3v10l-6-3"/>`,
+	.Folder    = `<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>`,
+	.File      = `<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6"/>`,
+	.Play      = `<path d="M8 5v14l11-7Z" fill="currentColor"/>`,
+	.Back      = `<path d="m15 18-6-6 6-6"/>`,
+	.Next      = `<path d="m9 18 6-6-6-6"/>`,
+	.Pencil    = `<path d="M4 20h4L19 9l-4-4L4 16Z"/>`,
+	.Check     = `<path d="m5 12 5 5 9-10"/>`,
+	.Trash     = `<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>`,
+	.Finder    = `<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>`,
+	.Restore   = `<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/>`,
 }
 
 @(private = "file")
 icon_markup: map[[2]int]string
 
-// icon_svg is an icon's markup with its strokes stroke_w units wide.
-icon_svg :: proc(icon: Icon, stroke_w: f32 = 1.75) -> string {
-	k := [2]int{int(icon), int(stroke_w * 100)}
+icon_svg :: proc(ic: Icon, stroke_w: f32 = 1.8) -> string {
+	k := [2]int{int(ic), int(stroke_w * 100)}
 	if s, ok := icon_markup[k]; ok do return s
-	def := ICONS[icon]
-	b := strings.builder_make()
-	cap := def.round_cap ? "round" : "butt"
-	fmt.sbprintf(
-		&b,
-		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="%.2f" stroke-linecap="%s" stroke-linejoin="round">`,
+	s := fmt.aprintf(
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="%.2f" stroke-linecap="round" stroke-linejoin="round">%s</svg>`,
 		stroke_w,
-		cap,
+		ICONS[ic],
 	)
-	for el in strings.split(def.svg, ";", context.temp_allocator) {
-		body := el[2:]
-		switch el[0] {
-		case 'p':
-			fmt.sbprintf(&b, `<path d="%s"/>`, body)
-		case 'c', 'f':
-			n := strings.fields(body, context.temp_allocator)
-			extra := el[0] == 'f' ? ` fill="currentColor" stroke="none"` : ""
-			fmt.sbprintf(&b, `<circle cx="%s" cy="%s" r="%s"%s/>`, n[0], n[1], n[2], extra)
-		case 'r':
-			n := strings.fields(body, context.temp_allocator)
-			fmt.sbprintf(&b, `<rect x="%s" y="%s" width="%s" height="%s" rx="%s"/>`, n[0], n[1], n[2], n[3], n[4])
-		}
-	}
-	strings.write_string(&b, "</svg>")
-	s := strings.to_string(b)
 	icon_markup[k] = s
 	return s
 }
 
-icon :: proc(icon: Icon, size: f32, color: Color, stroke_w: f32 = 1.75, key: u64 = 0, loc := #caller_location) {
+icon :: proc(ic: Icon, size: f32, color: Color, stroke_w: f32 = 1.8, key: u64 = 0, loc := #caller_location) {
 	dui.svg(
 		ui,
-		icon_svg(icon, stroke_w),
+		icon_svg(ic, stroke_w),
 		{width = dui.fixed(size), height = dui.fixed(size), color = color, key = key},
 		loc,
 	)
 }
 
-// The app icon's mark (assets/icon.svg) without its tile, in one color.
+// The logo: the app icon's mark on its light tile.
 @(private = "file")
-LOGO_SVG :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="287 287 450 450" fill="currentColor"><path d="M297.8 287H521a10.8 10.8 0 0 1 10.8 10.8v91.8a10.8 10.8 0 0 1-10.8 10.8h-18a10.8 10.8 0 0 1-10.8-10.8v-52.2a10.8 10.8 0 0 0-10.8-10.8h-144a10.8 10.8 0 0 0-10.8 10.8v144a10.8 10.8 0 0 0 10.8 10.8h52.2a10.8 10.8 0 0 1 10.8 10.8v18a10.8 10.8 0 0 1-10.8 10.8h-91.8A10.8 10.8 0 0 1 287 521V297.8A10.8 10.8 0 0 1 297.8 287z"/><path d="M726.2 737H503a10.8 10.8 0 0 1-10.8-10.8v-91.8a10.8 10.8 0 0 1 10.8-10.8h18a10.8 10.8 0 0 1 10.8 10.8v52.2a10.8 10.8 0 0 0 10.8 10.8h144a10.8 10.8 0 0 0 10.8-10.8v-144a10.8 10.8 0 0 0-10.8-10.8h-52.2a10.8 10.8 0 0 1-10.8-10.8v-18a10.8 10.8 0 0 1 10.8-10.8h91.8A10.8 10.8 0 0 1 737 503v223.2a10.8 10.8 0 0 1-10.8 10.8z"/><rect x="440" y="440" width="144" height="144" rx="10.8"/></svg>`
+LOGO_SVG :: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><rect width="400" height="400" rx="92" fill="#F3F3F1"/><g fill="#111318"><path d="M81.0 75.0 L205.0 75.0 A6.0 6.0 0 0 1 211.0 81.0 L211.0 132.0 A6.0 6.0 0 0 1 205.0 138.0 L195.0 138.0 A6.0 6.0 0 0 1 189.0 132.0 L189.0 103.0 A6.0 6.0 0 0 0 183.0 97.0 L103.0 97.0 A6.0 6.0 0 0 0 97.0 103.0 L97.0 183.0 A6.0 6.0 0 0 0 103.0 189.0 L132.0 189.0 A6.0 6.0 0 0 1 138.0 195.0 L138.0 205.0 A6.0 6.0 0 0 1 132.0 211.0 L81.0 211.0 A6.0 6.0 0 0 1 75.0 205.0 L75.0 81.0 A6.0 6.0 0 0 1 81.0 75.0 Z"/><path d="M81.0 75.0 L205.0 75.0 A6.0 6.0 0 0 1 211.0 81.0 L211.0 132.0 A6.0 6.0 0 0 1 205.0 138.0 L195.0 138.0 A6.0 6.0 0 0 1 189.0 132.0 L189.0 103.0 A6.0 6.0 0 0 0 183.0 97.0 L103.0 97.0 A6.0 6.0 0 0 0 97.0 103.0 L97.0 183.0 A6.0 6.0 0 0 0 103.0 189.0 L132.0 189.0 A6.0 6.0 0 0 1 138.0 195.0 L138.0 205.0 A6.0 6.0 0 0 1 132.0 211.0 L81.0 211.0 A6.0 6.0 0 0 1 75.0 205.0 L75.0 81.0 A6.0 6.0 0 0 1 81.0 75.0 Z" transform="rotate(180 200 200)"/><rect x="160" y="160" width="80" height="80" rx="6"/></g></svg>`
 
-logo :: proc(size: f32, color: Color) {
-	dui.svg(ui, LOGO_SVG, {width = dui.fixed(size), height = dui.fixed(size), color = color})
+logo :: proc(size: f32) {
+	dui.svg(ui, LOGO_SVG, {width = dui.fixed(size), height = dui.fixed(size)})
 }
 
-// icon_button is a square button with an icon in its middle; it brightens
-// under the pointer.
+// icon_button is a square button with an icon in its middle.
 icon_button :: proc(
 	ic: Icon,
-	size: f32,
 	box: f32,
-	color: Color,
 	label: string,
-	stroke_w: f32 = 1.75,
+	size: f32 = 14,
+	color := MUTED,
+	fill := Color{},
 	radius: f32 = 6,
 	key: u64 = 0,
 	loc := #caller_location,
@@ -375,7 +306,8 @@ icon_button :: proc(
 			align = .Center,
 			justify = .Center,
 			radius = radius,
-			hover = {fill = RAISED},
+			fill = fill,
+			hover = {fill = ACCENT},
 			clickable = true,
 			cursor = .Pointer,
 			role = .Button,
@@ -384,142 +316,31 @@ icon_button :: proc(
 		},
 		loc,
 	) {
-		icon(ic, size, dui.here(ui).hovered ? TEXT : color, stroke_w)
+		icon(ic, size, dui.here(ui).hovered ? FG : color)
 	}
 	return dui.interact(ui, ui.last_id)
 }
 
-Check_Size :: enum u8 {
-	Default, // 16
-	Small, // 14
-	Search, // 13
-	Page, // 22, a 2px border
-}
-
-// checkbox is a task's box; it says whether it was clicked. A box with
-// active off only shows.
-checkbox :: proc(
-	done: bool,
-	size := Check_Size.Default,
-	active := true,
+// button is the designs' Button: secondary, or primary for the one that
+// commits.
+button :: proc(
+	label: string,
+	ic: Maybe(Icon) = nil,
+	primary := false,
 	key: u64 = 0,
 	loc := #caller_location,
-) -> bool {
-	s, radius, border: f32 = 16, 5, 1.5
-	switch size {
-	case .Default:
-	case .Small:
-		s, radius = 14, 4
-	case .Search:
-		s, radius = 13, 4
-	case .Page:
-		s, radius, border = 22, 6, 2
-	}
-	b := dui.Box {
-		width     = dui.fixed(s),
-		height    = dui.fixed(s),
-		radius    = radius,
-		align     = .Center,
-		justify   = .Center,
-		clickable = active,
-		cursor    = active ? .Pointer : .Default,
-		role      = .Checkbox,
-		label     = done ? "Done" : "Not done",
-		key       = key,
-	}
-	if done {
-		b.fill = GREEN
-	} else {
-		b.border = BOX
-		b.border_width = border
-		b.hover = {
-			border = MUTED,
-		}
-	}
-	if dui.box(ui, b, loc) {
-		h := active && dui.here(ui).hovered
-		cs := min(s * 0.69, 11 * s / 16 + 0.5)
-		if done do icon(.Check, cs, BG, 3.5)
-		else if h do icon(.Check, 11, with_alpha(MUTED, 0.6), 3)
-	}
-	return active && dui.interact(ui, ui.last_id).clicked
-}
-
-// pill is a small rounded label, such as a list's name with its color.
-list_pill :: proc(label: string, tint: Tint, clickable := false, key: u64 = 0, loc := #caller_location) -> bool {
+) -> dui.Result {
+	fill := primary ? PRIMARY : SECONDARY
 	if dui.row(
 		ui,
 		{
-			height = dui.fixed(20),
-			padding = {7, 0, 7, 0},
-			gap = 6,
+			height = dui.fixed(30),
+			padding = {12, 0, 12, 0},
+			gap = 7,
 			align = .Center,
-			radius = 5,
-			fill = SURFACE,
-			hover = clickable ? {fill = RAISED} : {},
-			clickable = clickable,
-			cursor = clickable ? .Pointer : .Default,
-			key = key,
-		},
-		loc,
-	) {
-		dui.leaf(ui, {width = dui.fixed(6), height = dui.fixed(6), radius = 3, fill = TINTS[tint]})
-		txt(label, 11.5, MUTED)
-	}
-	return clickable && dui.interact(ui, ui.last_id).clicked
-}
-
-Status_Kind :: enum u8 {
-	Today,
-	Open,
-	Done,
-}
-
-status :: proc(s: Status_Kind) {
-	label := s == .Today ? "Today" : s == .Open ? "Open" : "Done"
-	if dui.row(ui, {gap = 6, align = .Center}) {
-		dot := dui.Box {
-			width  = dui.fixed(8),
-			height = dui.fixed(8),
-			radius = 4,
-		}
-		switch s {
-		case .Today:
-			dot.fill = with_alpha(ACCENT, 0.451)
-			dot.border, dot.border_width = ACCENT, 1.5
-		case .Open:
-			dot.border, dot.border_width = MUTED, 1.5
-		case .Done:
-			dot.fill = GREEN
-		}
-		dui.leaf(ui, dot)
-		txt(label, 13, TEXT, .Medium)
-	}
-}
-
-// kbd is a key hint.
-kbd :: proc(label: string, color, bg: Color, border: Color = {}) {
-	if dui.box(
-		ui,
-		{padding = {5, 1, 5, 1}, radius = 4, fill = bg, border = border, border_width = border.a > 0 ? 1 : 0},
-	) {
-		txt(label, 11, color, .Medium)
-	}
-}
-
-// section_label is an uppercase heading, as the sidebar and rails have.
-section_label :: proc(label: string, color := FAINT) {
-	txt(upper(label), 11, color, .Semibold, 1.45)
-}
-
-// add_row is a quiet "+ label" row that does something when clicked.
-add_row :: proc(label: string, size: f32 = 13.5, key: u64 = 0, loc := #caller_location) -> bool {
-	if dui.row(
-		ui,
-		{
-			gap = 10,
-			padding = {4, 5, 8, 5},
-			align = .Center,
+			radius = 7,
+			fill = fill,
+			hover = {fill = primary ? PRIMARY_HOVER : ACCENT},
 			clickable = true,
 			cursor = .Pointer,
 			role = .Button,
@@ -528,9 +349,163 @@ add_row :: proc(label: string, size: f32 = 13.5, key: u64 = 0, loc := #caller_lo
 		},
 		loc,
 	) {
-		c := dui.here(ui).hovered ? MUTED : FAINT
-		icon(.Plus, 16, c, 2)
-		txt(label, size, c, .Regular, 1.45)
+		color := primary ? BG : SECONDARY_FG
+		if i, ok := ic.?; ok do icon(i, 14, color)
+		txt(label, 13, color, primary ? .Semibold : .Medium)
+	}
+	return dui.interact(ui, ui.last_id)
+}
+
+// label_chip is a card's label: its name on its colour.
+label_chip :: proc(name: string, tint: Tint, key: u64 = 0, loc := #caller_location) {
+	if dui.box(ui, {padding = {8, 4, 8, 4}, radius = 4, fill = TINTS[tint], key = key}, loc) {
+		txt(name, 11, BG, .Semibold, 1)
+	}
+}
+
+// badge is an icon and a count under a card's title.
+badge :: proc(ic: Icon, text: string, key: u64 = 0, loc := #caller_location) {
+	if dui.row(ui, {gap = 4, align = .Center, key = key}, loc) {
+		icon(ic, 14, MUTED)
+		if text != "" do txt(text, 12, MUTED)
+	}
+}
+
+// checkbox is a 16px box, white with a tick when on.
+checkbox :: proc(on: bool, key: u64 = 0, loc := #caller_location) -> bool {
+	b := dui.Box {
+		width     = dui.fixed(16),
+		height    = dui.fixed(16),
+		radius    = 4,
+		align     = .Center,
+		justify   = .Center,
+		clickable = true,
+		cursor    = .Pointer,
+		role      = .Checkbox,
+		label     = on ? "Done" : "Not done",
+		key       = key,
+	}
+	if on do b.fill = PRIMARY
+	else do b.border, b.border_width, b.hover = INPUT, 1.5, {
+			border = MUTED,
+		}
+	if dui.box(ui, b, loc) {
+		if on do icon(.Check, 12, BG, 2.6)
 	}
 	return dui.interact(ui, ui.last_id).clicked
+}
+
+// key_hint is a key cap, as in the search pill.
+key_hint :: proc(label: string) {
+	if dui.box(ui, {padding = {5, 2, 5, 2}, radius = 4, fill = SECONDARY}) do txt(label, 11, MUTED, .Medium, 1.2)
+}
+
+// add_row is a quiet "+ label" row.
+add_row :: proc(label: string, height: f32 = 32, key: u64 = 0, loc := #caller_location) -> bool {
+	if dui.row(
+		ui,
+		{
+			width = dui.grow(),
+			height = dui.fixed(height),
+			padding = {8, 0, 8, 0},
+			gap = 8,
+			align = .Center,
+			radius = 7,
+			hover = {fill = with_alpha(ACCENT, 0.6)},
+			clickable = true,
+			cursor = .Pointer,
+			role = .Button,
+			label = label,
+			key = key,
+		},
+		loc,
+	) {
+		c := dui.here(ui).hovered ? FG : MUTED
+		icon(.Plus, 14, c)
+		txt(label, 13, c)
+	}
+	return dui.interact(ui, ui.last_id).clicked
+}
+
+// section_label is an uppercase group heading, as search has.
+section_label :: proc(label: string) {
+	if dui.box(ui, {padding = {12, 10, 12, 4}}) do txt(strings.to_upper(label, context.temp_allocator), 11, MUTED, .Semibold)
+}
+
+// top_bar is the bar over every screen: the logo and "Boards" on the
+// Boards screen, or the way back to it and where you are, with the search
+// pill at its end.
+TOP :: 52
+
+top_bar :: proc(title: string, home := false) {
+	dui.window_drag_area(ui, {0, 0, ui.size.x, TOP})
+	leading, _ := dui.titlebar_inset(ui)
+	if dui.row(
+		ui,
+		{
+			width = dui.grow(),
+			height = dui.fixed(TOP),
+			padding = {leading > 0 ? leading + 16 : 20, 0, 20, 0},
+			gap = 10,
+			align = .Center,
+			fill = BG,
+			border = BORDER,
+			border_width = 1,
+			border_sides = {0, 0, 0, 1},
+		},
+	) {
+		logo(26)
+		if home {
+			txt(title, 15, FG, .Semibold)
+		} else {
+			if dui.box(
+				ui,
+				{
+					height = dui.fixed(28),
+					padding = {6, 0, 6, 0},
+					justify = .Center,
+					radius = 6,
+					hover = {fill = SECONDARY},
+					clickable = true,
+					cursor = .Pointer,
+					role = .Link,
+					label = "Boards",
+				},
+			) {
+				txt("Boards", 15, dui.here(ui).hovered ? FG : MUTED, .Medium)
+			}
+			if dui.interact(ui, ui.last_id).clicked do go_boards()
+			txt("/", 15, INPUT)
+			txt(untitled(title), 15, FG, .Semibold, width = dui.fit(0, 600))
+		}
+		dui.spacer(ui)
+		search_pill()
+	}
+}
+
+search_pill :: proc() {
+	if dui.row(
+		ui,
+		{
+			width = dui.fixed(220),
+			height = dui.fixed(30),
+			padding = {10, 0, 6, 0},
+			gap = 8,
+			align = .Center,
+			radius = 8,
+			fill = CARD,
+			border = BORDER,
+			border_width = 1,
+			hover = {fill = SECONDARY},
+			clickable = true,
+			cursor = .Pointer,
+			role = .Button,
+			label = "Search",
+		},
+	) {
+		icon(.Search, 14, MUTED)
+		txt("Search", 13, MUTED, width = dui.grow())
+		key_hint("⌘K")
+	}
+	if dui.interact(ui, ui.last_id).clicked do open_search()
 }

@@ -3,255 +3,177 @@ package systemv2
 import "core:fmt"
 import "libs:dui"
 
-// A board is lists of cards, seen as columns to drag cards between or as
-// one table. Right-click a card or a list's head for what can be done to it.
+// A board: its lists of cards side by side, nothing else on screen. Cards
+// drag between lists, lists drag by their header, and a card opens over the
+// board when clicked.
 
-COL_W :: 272
-COL_GAP :: 12
-HEAD_H :: 58
+LIST_W :: 280
+LIST_GAP :: 12
 
 board_screen :: proc() {
 	b := app.board
-	if note(b).kind != .Board || note(b).deleted {
-		go_today()
+	if board(b).deleted || board(b).archived != 0 {
+		go_boards()
 		return
 	}
-	lists := children(b, .List)
-	board_head(b)
-	if len(lists) == 0 {
-		empty_board(b)
-	} else {
-		switch app.view {
-		case .Board:
-			columns(b, lists)
-		case .Table:
-			table_view(lists)
-		}
+	top_bar(board(b).title)
+	if d, _, ok := dui.drag_missed(ui, Card_Drag); ok && drop_at.list != 0 {
+		move_card(d.card, drop_at.list, drop_at.index)
 	}
-}
-
-// list_tasks are a list's open cards, in their order. Done ones leave the
-// board and stay in History.
-list_tasks :: proc(l: Note_Id) -> []Note_Id {
-	o := make([dynamic]Note_Id, context.temp_allocator)
-	for t in children(l, .Task) do if !note(t).done do append(&o, t)
-	return o[:]
-}
-
-@(private = "file")
-board_head :: proc(b: Note_Id) {
-	n := note(b)
-	if dui.row(
-		ui,
-		{width = dui.grow(), height = dui.fixed(HEAD_H), padding = {24, 0, 24, 0}, gap = 10, align = .Center},
-	) {
-		icon(.Board, 15, MUTED)
-		if dui.box(ui, {width = dui.grow()}) {
-			f := edit_field(
-				id("board-title", int(b)),
-				n.title,
-				{
-					size = 15,
-					color = TEXT,
-					w = .Semibold,
-					lh = 1.45,
-					placeholder = "Untitled",
-					width = dui.grow(1, 0, 480),
-				},
-			)
-			if f.changed do set_text(&n.title, f.text)
-			if f.submitted do blur_field()
-		}
-		// The view switch.
-		if dui.row(ui, {padding = dui.all(2), radius = 9, fill = SURFACE}) {
-			icons := [View]Icon {
-				.Board = .Board,
-				.Table = .Table,
-			}
-			labels := [View]string {
-				.Board = "Board",
-				.Table = "Table",
-			}
-			for v in View {
-				on := app.view == v
-				if dui.box(
-					ui,
-					{
-						width = dui.fixed(30),
-						height = dui.fixed(26),
-						align = .Center,
-						justify = .Center,
-						radius = 7,
-						fill = on ? RAISED : {},
-						clickable = true,
-						cursor = .Pointer,
-						role = .Tab,
-						label = labels[v],
-						key = u64(v),
-					},
-				) {
-					icon(icons[v], 14, on || dui.here(ui).hovered ? TEXT : MUTED)
-				}
-				if dui.interact(ui, ui.last_id).clicked do app.view = v
-			}
-		}
-	}
-}
-
-// Cards.
-
-Card_Drag :: struct {
-	card: Note_Id,
-}
-
-// card draws a task's card. Under the title it says what's in it: subtasks
-// done, and whether it's on Today.
-@(private = "file")
-card :: proc(nid: Note_Id, ghost: bool) -> Id {
-	n := note(nid)
-	sd, st := subtask_counts(nid)
-	today := on_today(n) && !n.done
-	has_note := n.body != ""
-	if dui.box(
-		ui,
-		{
-			dir = .Row,
-			width = dui.grow(),
-			padding = dui.all(10),
-			gap = 11,
-			radius = 9,
-			fill = CARD,
-			hover = {fill = CARD_HOVER},
-			opacity = ghost ? 0.35 : n.done ? 0.55 : 1,
-			clickable = true,
-			cursor = .Pointer,
-			role = .Button,
-			label = untitled(n.title),
-			key = u64(nid),
-		},
-	) {
-		if dui.box(ui, {height = dui.fixed(14 * 1.4), justify = .Center}) {
-			if checkbox(n.done) do set_done(nid, !n.done)
-		}
-		if dui.column(ui, {width = dui.grow(), gap = 6}) {
-			txt(untitled(n.title), 14, n.done ? MUTED : TEXT, .Medium, 1.4, width = dui.grow(), wrap = true)
-			if st > 0 || today || has_note {
-				if dui.row(ui, {gap = 10, align = .Center}) {
-					if today {
-						if dui.row(ui, {gap = 4, align = .Center}) {
-							icon(.Sun, 12, ACCENT, 2)
-							txt("Today", 11.5, ACCENT, .Medium)
-						}
-					}
-					if st > 0 {
-						if dui.row(ui, {gap = 4, align = .Center}) {
-							icon(.Subtasks, 12, MUTED)
-							txt(fmt.tprintf("%d/%d", sd, st), 11.5, MUTED)
-						}
-					}
-					if has_note do icon(.Note_Lines, 12, MUTED)
-				}
-			}
-		}
-	}
-	cid := ui.last_id
-	if !n.done do dui.drag_source(ui, Card_Drag{nid}, 6)
-	if dui.interact(ui, cid).clicked do open_note(nid)
-	note_menu(nid)
-	return cid
-}
-
-// Columns.
-
-// Where each card was drawn last frame, to find where a dragged one lands.
-@(private = "file")
-card_ids: map[Note_Id]Id
-
-@(private = "file")
-col_ids: map[Note_Id]Id
-
-@(private = "file")
-columns :: proc(b: Note_Id, lists: []Note_Id) {
-	max_h := ui.size.y - TOP - HEAD_H - 4 - 22
+	drop_at = {}
+	lists := lists_of(b)
+	max_h := ui.size.y - TOP - 12 - 20
 	if dui.scroll(
 		ui,
 		{
 			dir = .Row,
 			width = dui.grow(),
 			height = dui.grow(),
-			padding = {20, 4, 20, 10},
-			gap = COL_GAP,
+			padding = {20, 12, 20, 20},
+			gap = LIST_GAP,
 			align = .Start,
 			key = u64(b),
 		},
 		horizontal = true,
 	) {
 		res: dui.Reorder
-		if dui.reorder(ui, &res, {dir = .Row, gap = COL_GAP, align = .Start}, {threshold = 6}) {
+		if dui.reorder(ui, &res, {dir = .Row, gap = LIST_GAP, align = .Start}, {threshold = 6, free = true}) {
 			for l, i in lists {
-				if dui.reorder_item(ui, i, {width = dui.fixed(COL_W), key = u64(l)}) do column(l, max_h)
+				if dui.reorder_item(ui, i, {width = dui.fixed(LIST_W), key = u64(l), transition = SLIDE}) do list_column(l, max_h)
 			}
 		}
-		if res.moved && res.from >= 0 && res.from < len(lists) do move_list(lists[res.from], b, res.to)
+		if res.moved && res.from >= 0 && res.from < len(lists) do move_list(lists[res.from], res.to)
+		add_list(b)
+	}
+	card_ghost()
+}
 
-		// A list to add.
-		if dui.row(
-			ui,
-			{
-				width = dui.fixed(COL_W),
-				height = dui.fixed(40),
-				padding = {14, 0, 14, 0},
-				gap = 8,
-				align = .Center,
-				radius = 12,
-				fill = with_alpha(SURFACE, 0.5),
-				hover = {fill = SURFACE},
-				clickable = true,
-				cursor = .Pointer,
-				role = .Button,
-				label = "Add a list",
-			},
-		) {
-			c := dui.here(ui).hovered ? MUTED : FAINT
-			icon(.Plus, 13, c)
-			txt("Add a list", 13, c, lh = 1.45)
+// Cards.
+
+Card_Drag :: struct {
+	card: Card_Id,
+}
+
+// Where each card and list was drawn last frame, to find where a dragged
+// card lands.
+@(private = "file")
+card_ids: map[Card_Id]Id
+
+@(private = "file")
+list_ids: map[List_Id]Id
+
+// Where the dragged card lands if let go now.
+@(private = "file")
+drop_at: struct {
+	list:  List_Id,
+	index: int,
+}
+
+@(private = "file")
+card_tile :: proc(c: Card_Id) -> Id {
+	mid := id("card-menu", int(c))
+	held := dui.menu_open(ui, mid) || app.labels_for == c
+	if dui.column(
+		ui,
+		{
+			width = dui.grow(),
+			radius = 8,
+			fill = CARD,
+			border = held ? RING : BORDER,
+			border_width = held ? 1.5 : 1,
+			hover = {fill = CARD_HOVER},
+			shadow = {color = {0, 0, 0, 90}, offset = {0, 1}},
+			clip = true,
+			clickable = true,
+			cursor = .Pointer,
+			role = .Button,
+			label = untitled(card(c).title),
+			key = u64(c),
+			transition = SLIDE,
+		},
+	) {
+		card_face(c)
+	}
+	cid := ui.last_id
+	dui.drag_source(ui, Card_Drag{c}, 6)
+	if dui.interact(ui, cid).clicked do open_card(c)
+	if dui.context_menu(ui, {id = mid}) {
+		if dui.menu_item(ui, "Labels") do open_labels(c, dui.interact(ui, cid).rect)
+		if dui.menu_item(ui, "Archive") do archive_card(c)
+	}
+	return cid
+}
+
+// SLIDE moves cards and lists to their new place instead of jumping there,
+// and keeps the usual color fades.
+SLIDE :: dui.Transition {
+	properties = {.Position, .Colors, .Shadow, .Shape},
+	position = {duration = 0.09},
+}
+
+@(private = "file")
+card_face :: proc(c: Card_Id) {
+	n := card(c)
+	if cover := cover_of(c); cover != "" {
+		if dui.box(ui, {width = dui.grow(), height = dui.fixed(120), image = cover, fit = .Cover}) {}
+	}
+	if dui.column(ui, {width = dui.grow(), padding = {12, 10, 12, 11}, gap = 8}) {
+		ls := card_labels(c)
+		if len(ls) > 0 {
+			if dui.row(ui, {width = dui.grow(), wrap = true, gap = 4, row_gap = 4}) {
+				for lb in ls do label_chip(label(lb).name, label(lb).tint, u64(lb))
+			}
 		}
-		if dui.interact(ui, ui.last_id).clicked do add_list(b)
+		txt(untitled(n.title), 14, FG, .Medium, 1.35, width = dui.grow(), wrap = true)
+		k := card_counts(c)
+		if n.body != "" || k.items > 0 || k.comments > 0 || k.files > 0 {
+			if dui.row(ui, {gap = 10, align = .Center}) {
+				if n.body != "" do badge(.Text, "")
+				if k.items > 0 do badge(.Checklist, fmt.tprintf("%d/%d", k.done, k.items))
+				if k.comments > 0 do badge(.Comment, fmt.tprintf("%d", k.comments))
+				if k.files > 0 do badge(.Clip, fmt.tprintf("%d", k.files))
+			}
+		}
 	}
 }
 
-// add_list makes a list at the end of board b, scrolls to it and names it.
-add_list :: proc(b: Note_Id) {
-	l := new_note(.List, b, "")
-	note(l).tint = Tint((len(children(b, .List)) - 1) % 5)
-	app.show_list = l
-	focus_field(id("list-name", int(l)))
+// card_ghost is the dragged card, lifted under the pointer above everything.
+@(private = "file")
+card_ghost :: proc() {
+	drag, dragging := dui.dragging(ui, Card_Drag)
+	if !dragging do return
+	preview := dui.Drag_Preview {
+		box = {radius = 8, fill = CARD_HOVER, border = INPUT, border_width = 1, clip = true},
+		lift = {shadow = {color = {0, 0, 0, 160}, offset = {0, 12}, blur = 28}, translate = {0, -3}},
+	}
+	if dui.drag_preview(ui, preview) do card_face(drag.card)
 }
 
-// column draws a list as a column of cards, at most max_h tall, its cards
-// scrolling under its head. While a card is dragged over it, it makes room
-// where the card would land.
-@(private = "file")
-column :: proc(l: Note_Id, max_h: f32) {
-	n := note(l)
-	open := list_tasks(l)
-	drag, dragging := dui.dragging(ui, Card_Drag)
-	prev_col, seen := col_ids[l]
-	over := dragging && seen && dui.drag_over(ui, prev_col, Card_Drag)
+// Lists.
 
-	// Where a dragged card would go: before the first card whose middle is
-	// below the pointer.
+@(private = "file")
+list_column :: proc(l: List_Id, max_h: f32) {
+	cards := cards_of(l)
+	drag, dragging := dui.dragging(ui, Card_Drag)
+
+	// Where a dragged card would go: the list under the pointer's x, before
+	// the first card whose middle is below the pointer.
 	target := -1
-	if over {
-		target = 0
-		k := 0
-		for t in open {
-			if t == drag.card do continue
-			if cid, ok := card_ids[t]; ok {
-				r := dui.interact(ui, cid).rect
-				if dui.pointer_pos(ui).y > r.y + r.h / 2 do target = k + 1
+	if prev, seen := list_ids[l]; dragging && seen {
+		r := dui.interact(ui, prev).rect
+		p := dui.pointer_pos(ui)
+		if p.x >= r.x - LIST_GAP / 2 && p.x < r.x + r.w + LIST_GAP / 2 {
+			target = 0
+			k := 0
+			for c in cards {
+				if c == drag.card do continue
+				if cid, ok := card_ids[c]; ok {
+					cr := dui.interact(ui, cid).rect
+					if p.y > cr.y + cr.h / 2 do target = k + 1
+				}
+				k += 1
 			}
-			k += 1
+			drop_at = {l, target}
 		}
 	}
 
@@ -260,259 +182,183 @@ column :: proc(l: Note_Id, max_h: f32) {
 		{
 			width = dui.grow(),
 			height = dui.fit(0, max_h),
+			padding = dui.all(8),
+			gap = 8,
 			radius = 12,
-			fill = over ? hex(0x16171d) : SURFACE,
+			fill = MUTED_BG,
+			border = target >= 0 ? RING : BORDER,
+			border_width = target >= 0 ? 1.5 : 1,
 			clip = true,
 		},
 	) {
-		// Head. Dragging it moves the list; clicking the name renames it.
-		fid := id("list-name", int(l))
-		if dui.row(
-			ui,
-			{
-				width = dui.grow(),
-				height = dui.fixed(40),
-				padding = {14, 0, 14, 0},
-				gap = 8,
-				align = .Center,
-				cursor = .Grab,
-			},
-		) {
-			dui.leaf(ui, {width = dui.fixed(8), height = dui.fixed(8), radius = 3, fill = TINTS[n.tint]})
-			if focused(fid) {
-				f := edit_field(
-					fid,
-					n.title,
-					{size = 13, color = TEXT, w = .Semibold, lh = 1.45, placeholder = "List name", width = dui.grow()},
-				)
-				if f.changed do set_text(&n.title, f.text)
-				if f.submitted do blur_field()
-			} else {
-				if dui.box(ui, {clickable = true, cursor = .Text, role = .Button, label = "Rename list"}) {
-					txt(
-						untitled(n.title),
-						13,
-						n.title == "" ? FAINT : TEXT,
-						.Semibold,
-						1.45,
-						width = dui.fit(0, COL_W - 100),
-					)
-				}
-				if dui.interact(ui, ui.last_id).clicked do focus_field(fid, all = true)
-				txt(fmt.tprintf("%d", len(open)), 13, FAINT, lh = 1.45)
-				dui.spacer(ui)
-			}
-			if icon_button(.Plus, 14, 22, MUTED, "Add a card", radius = 5).clicked do start_adding(l)
-		}
-		note_menu(l)
-
-		// Cards. A card dragged near the top or bottom edge scrolls the list.
-		if dui.scroll(
-			ui,
-			{width = dui.grow(), height = dui.fit(0, max_h - 40), padding = {8, 0, 8, 8}, gap = 8, key = u64(l)},
-		) {
+		list_head(l)
+		if dui.scroll(ui, {width = dui.grow(), height = dui.fit(0, max_h - 100), gap = 8, key = u64(l)}) {
 			k := 0
-			for t in open {
-				if t != drag.card || !dragging {
-					if k == target do placeholder(drag.card)
-					k += 1
-				}
-				card_ids[t] = card(t, dragging && t == drag.card)
+			for c in cards {
+				if dragging && c == drag.card do continue
+				if k == target do drop_slot(drag.card)
+				k += 1
+				card_ids[c] = card_tile(c)
 			}
-			if target >= k do placeholder(drag.card)
-			if app.adding == l do add_card(l)
-			if dui.row(
-				ui,
-				{
-					width = dui.grow(),
-					padding = {6, 6, 6, 6},
-					gap = 8,
-					align = .Center,
-					clickable = true,
-					cursor = .Pointer,
-					role = .Button,
-					label = "Add a card",
-				},
-			) {
-				c := dui.here(ui).hovered ? MUTED : FAINT
-				icon(.Plus, 13, c)
-				txt("Add a card", 13, c, lh = 1.45)
-			}
-			if dui.interact(ui, ui.last_id).clicked do start_adding(l)
+			if target >= k do drop_slot(drag.card)
+			if app.adding_card == l do card_composer(l)
+		}
+		if app.adding_card != l {
+			if add_row("Add a card") do start_card(l)
 		}
 	}
-	col_ids[l] = ui.last_id
-	if c, ok := dui.drop_target(ui, Card_Drag); ok && target >= 0 do move_card(c.card, l, target)
-	if app.show_list == l {
-		dui.scroll_into_view(ui, ui.last_id)
-		app.show_list = 0
+	list_ids[l] = ui.last_id
+}
+
+@(private = "file")
+list_head :: proc(l: List_Id) {
+	n := list(l)
+	fid := id("list-name", int(l))
+	if dui.row(
+		ui,
+		{width = dui.grow(), height = dui.fixed(30), padding = {6, 0, 2, 0}, gap = 8, align = .Center, cursor = .Grab},
+	) {
+		if app.list_rename == l {
+			f := edit_field(fid, n.title, {size = 13.5, color = FG, w = .Semibold})
+			if f.changed do set_text(&n.title, f.text)
+			if f.submitted || f.cancelled || !focused(fid) {
+				app.list_rename = 0
+				blur_field()
+			}
+		} else {
+			txt(untitled(n.title), 13.5, FG, .Semibold, width = dui.grow())
+		}
+		more := icon_button(.Dots, 26, "List menu")
+		if dui.menu(ui, more, {align = .Start}) {
+			if dui.menu_item(ui, "Add a card") do start_card(l)
+			if dui.menu_item(ui, "Rename list") {
+				app.list_rename = l
+				focus_field(fid, all = true)
+			}
+			dui.menu_separator(ui)
+			if dui.menu_item(ui, "Archive list") do archive_list(l)
+		}
 	}
 }
 
 @(private = "file")
-placeholder :: proc(nid: Note_Id) {
-	h: f32 = 60
-	if cid, ok := card_ids[nid]; ok do h = max(dui.interact(ui, cid).rect.h, 40)
+drop_slot :: proc(c: Card_Id) {
+	h := max(ui.drag.rect.h, 40)
 	dui.leaf(
 		ui,
 		{
+			key = 0xd5107,
+			transition = SLIDE,
 			width = dui.grow(),
 			height = dui.fixed(h),
-			radius = 9,
-			fill = with_alpha(ACCENT, 0.08),
-			border = with_alpha(ACCENT, 0.5),
+			radius = 8,
+			fill = with_alpha(CARD, 0.6),
+			border = INPUT,
 			border_width = 1,
+			border_style = .Dashed,
 		},
 	)
 }
 
-start_adding :: proc(l: Note_Id) {
-	app.adding = l
-	set_ui(&app.adding_text, "")
+// Composers: a field with its button, open until Escape or ×.
+
+start_card :: proc(l: List_Id) {
+	app.adding_card, app.adding_list = l, false
+	set_ui(&app.draft, "")
 	focus_field(id("add-card", int(l)))
 }
 
-// add_card is the card being written: Enter adds it and starts the next.
 @(private = "file")
-add_card :: proc(l: Note_Id) {
+card_composer :: proc(l: List_Id) {
 	fid := id("add-card", int(l))
-	if dui.box(
-		ui,
-		{
-			width = dui.grow(),
-			padding = {12, 10, 12, 10},
-			radius = 9,
-			fill = CARD,
-			border = with_alpha(ACCENT, 0.6),
-			border_width = 1,
-		},
-	) {
-		f := edit_field(
-			fid,
-			app.adding_text,
-			{size = 14, color = TEXT, w = .Medium, lh = 1.4, placeholder = "Name it, Enter adds it"},
-		)
-		if f.changed do set_ui(&app.adding_text, f.text)
-		if f.submitted && app.adding_text != "" {
-			new_note(.Task, l, app.adding_text)
-			set_ui(&app.adding_text, "")
-			edit_set(fid, "")
-		}
-		if f.cancelled || !focused(fid) do app.adding = 0
+	add, cancel := composer(fid, "Add card")
+	if add && app.draft != "" {
+		new_card(l, app.draft)
+		set_ui(&app.draft, "")
+		edit_set(fid, "")
+		focus_field(fid)
 	}
-}
-
-// move_card puts a card into list l before its index-th open card.
-move_card :: proc(nid: Note_Id, l: Note_Id, index: int) {
-	others := make([dynamic]Note_Id, context.temp_allocator)
-	for t in children(l, .Task) do if t != nid && !note(t).done do append(&others, t)
-	n := note(nid)
-	n.parent = l
-	n.order = order_before(others[:], index)
-	touch(n)
-}
-
-// move_list puts list l on board b before its index-th other list.
-move_list :: proc(l: Note_Id, b: Note_Id, index: int) {
-	others := make([dynamic]Note_Id, context.temp_allocator)
-	for o in children(b, .List) do if o != l do append(&others, o)
-	n := note(l)
-	n.order = order_before(others[:], index)
-	touch(n)
-}
-
-// The table: every card on the board, a row each. dui skips the rows off
-// screen, so a board of thousands scrolls as fast as one of ten.
-
-TABLE_ROW :: 38
-
-@(private = "file")
-table_view :: proc(lists: []Note_Id) {
-	cols := [3]dui.Size{dui.grow(62), dui.grow(20), dui.grow(18)}
-	if dui.column(ui, {width = dui.grow(), height = dui.grow(), padding = {20, 0, 20, 0}}) {
-		if dui.row(ui, {width = dui.grow(), height = dui.fixed(31), padding = {10, 0, 10, 0}, align = .Center}) {
-			for label, i in ([3]string{"Name", "List", "Status"}) {
-				if dui.box(ui, {width = cols[i]}) do txt(label, 12.5, MUTED, .Medium, 1.45)
-			}
-		}
-		dui.leaf(ui, {width = dui.grow(), height = dui.fixed(1), fill = LINE})
-		if dui.scroll(ui, {width = dui.grow(), height = dui.grow(), padding = {0, 0, 0, 40}, key = u64(app.board)}) {
-			for l in lists {
-				for t in list_tasks(l) do table_row(t, l, cols)
-			}
-		}
+	if cancel {
+		app.adding_card = 0
+		blur_field()
 	}
 }
 
 @(private = "file")
-table_row :: proc(nid, l: Note_Id, cols: [3]dui.Size) {
-	n := note(nid)
-	if dui.row(
-		ui,
-		{
-			width = dui.grow(),
-			height = dui.fixed(TABLE_ROW),
-			padding = {10, 0, 10, 0},
-			align = .Center,
-			radius = 7,
-			hover = {fill = HOVER},
-			opacity = n.done ? 0.55 : 1,
-			clickable = true,
-			cursor = .Pointer,
-			role = .Row,
-			label = untitled(n.title),
-			key = u64(nid),
-		},
-	) {
-		if dui.row(ui, {width = cols[0], gap = 10, align = .Center}) {
-			if checkbox(n.done, .Small) do set_done(nid, !n.done)
-			txt(untitled(n.title), 13, n.done ? MUTED : TEXT, .Medium, 1.45, width = dui.grow())
-		}
-		if dui.box(ui, {width = cols[1]}) do list_pill(note(l).title, note(l).tint)
-		if dui.box(ui, {width = cols[2]}) {
-			kind := Status_Kind.Open
-			if n.done do kind = .Done
-			else if on_today(n) do kind = .Today
-			status(kind)
-		}
-	}
-	if dui.interact(ui, ui.last_id).clicked do open_note(nid)
-	note_menu(nid)
-}
-
-// An empty board offers to make its first list.
-
-@(private = "file")
-empty_board :: proc(b: Note_Id) {
-	if dui.column(ui, {width = dui.grow(), padding = {0, 140, 0, 0}, align = .Center, gap = 8}) {
-		txt("No lists yet", 16, TEXT, .Semibold, 1.45)
-		if dui.box(ui, {width = dui.fixed(340)}) {
-			dui.text(
-				ui,
-				"Lists are the columns cards go in, such as To do, Doing and Done.",
-				{size = 13.5, color = MUTED, line_height = 13.5 * 1.55, align = .Center, width = dui.grow()},
-			)
-		}
-		dui.gap(ui, 8)
+add_list :: proc(b: Board_Id) {
+	if !app.adding_list {
 		if dui.row(
 			ui,
 			{
-				height = dui.fixed(32),
-				padding = {12, 0, 12, 0},
-				gap = 6,
+				width = dui.fixed(LIST_W),
+				height = dui.fixed(44),
+				padding = {16, 0, 16, 0},
+				gap = 8,
 				align = .Center,
-				radius = 8,
-				fill = ACCENT,
-				hover = {fill = ACCENT_HOVER},
+				radius = 12,
+				border = INPUT,
+				border_width = 1,
+				border_style = .Dashed,
+				hover = {fill = MUTED_BG},
 				clickable = true,
 				cursor = .Pointer,
 				role = .Button,
 				label = "Add a list",
 			},
 		) {
-			icon(.Plus, 14, BG, 2.25)
-			txt("Add a list", 13, BG, .Semibold, 1.45)
+			c := dui.here(ui).hovered ? FG : MUTED
+			icon(.Plus, 14, c)
+			txt("Add a list", 13.5, c)
 		}
-		if dui.interact(ui, ui.last_id).clicked do add_list(b)
+		if dui.interact(ui, ui.last_id).clicked {
+			app.adding_list, app.adding_card = true, 0
+			set_ui(&app.draft, "")
+			focus_field(id("add-list"))
+		}
+		return
 	}
+	if dui.column(
+		ui,
+		{
+			width = dui.fixed(LIST_W),
+			padding = dui.all(8),
+			radius = 12,
+			fill = MUTED_BG,
+			border = BORDER,
+			border_width = 1,
+		},
+	) {
+		fid := id("add-list")
+		add, cancel := composer(fid, "Add list")
+		if add && app.draft != "" {
+			new_list(b, app.draft)
+			set_ui(&app.draft, "")
+			edit_set(fid, "")
+			focus_field(fid)
+		}
+		if cancel {
+			app.adding_list = false
+			blur_field()
+		}
+	}
+}
+
+// composer is the field of what's being added, with its button and ×.
+composer :: proc(fid: Id, verb: string) -> (add, cancel: bool) {
+	if dui.column(ui, {width = dui.grow(), gap = 8}) {
+		if dui.box(
+			ui,
+			{width = dui.grow(), padding = {12, 9, 12, 9}, radius = 8, fill = CARD, border = RING, border_width = 1},
+		) {
+			f := edit_field(fid, app.draft, {size = 14, color = FG, lh = 1.35})
+			if f.changed do set_ui(&app.draft, f.text)
+			add = f.submitted
+			cancel = f.cancelled
+		}
+		if dui.row(ui, {gap = 8, align = .Center}) {
+			if button(verb, primary = true).clicked do add = true
+			if icon_button(.X, 30, "Cancel").clicked do cancel = true
+		}
+	}
+	return
 }

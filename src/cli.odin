@@ -11,66 +11,58 @@ import "core:sys/posix"
 import "core:thread"
 import "libs:dui"
 
-// `systemv2 COMMAND ...` reads and changes the store from a terminal or an
-// agent. While the app runs it owns the store, so commands go to it over a
-// socket next to the database and run on its main thread between frames;
+// `systemv2 COMMAND ...` reads and changes the boards from a terminal or
+// an agent. While the app runs it owns the store, so commands go to it over
+// a socket next to the database and run on its main thread between frames;
 // otherwise the command opens the store itself. Either way cli_run does it.
 
-CLI_HELP :: `systemv2: notes, tasks and boards from the command line.
+CLI_HELP :: `systemv2: boards, lists and cards from the command line.
 
 Usage: systemv2 COMMAND [ARGS] [--json]
 
 Read
-  ls [today|unfiled|boards|pages|REF] [--done]
-  show REF
+  ls [BOARD|LIST]
+  show CARD
   search QUERY
   sql QUERY
 Change
-  add task|sub|page|board|list ...
-  log TEXT [--on REF]
-  edit REF [--title T] [--body TEXT] [--append TEXT]
-  done|undone REF...
-  today|untoday REF...
-  mv REF TO
-  rm REF...
+  add board|list|card|item|comment ...
+  edit REF [--title T] [--body TEXT]
+  mv CARD LIST
+  check|uncheck CARD N
+  label|unlabel CARD NAME...
+  attach CARD PATH...
+  archive|restore REF...
 
-Boards hold lists, lists hold tasks, tasks hold subtasks; a task on no list
-is unfiled. Pages nest in a tree. Today shows the day's lines and the tasks
-put on it until they're done.
-
-REF is an id (12 or #12) or a title: exact (any case), else a unique part.
+REF is b12, l12 or c12 for a board, list or card, a bare number for a
+card, or a title: exact (any case), else a unique part.
 --json prints JSON. A TEXT of - reads stdin. Exit 0 ok, 1 error, 2 usage.
 
 systemv2 COMMAND --help for details.
 `
 
-// command_help is the --help of one command.
 @(private = "file")
 command_help :: proc(cmd: string) -> (string, bool) {
 	switch cmd {
 	case "ls":
-		return `Usage: systemv2 ls [WHAT] [--done] [--json]
+		return `Usage: systemv2 ls [BOARD|LIST] [--json]
 
-  ls           counts for today and unfiled, boards and lists, pages
-  ls today     today's lines and tasks, in the order they were written
-  ls unfiled   open tasks on no list
-  ls boards    boards and their lists, with open counts
-  ls pages     the page tree
-  ls REF       a board's lists and tasks, a list's tasks, a task's
-               subtasks, a page's pages
-
---done  with ls REF, done tasks too
+  ls        the boards and their lists
+  ls BOARD  a board's lists and cards
+  ls LIST   a list's cards
 `,
 			true
 	case "show":
-		return `Usage: systemv2 show REF [--json]
+		return `Usage: systemv2 show CARD [--json]
 
-A note's fields, body, subtasks or pages, and log.
-`, true
+A card: where it is, labels, description, checklist, files, comments.
+`,
+			true
 	case "search":
 		return `Usage: systemv2 search QUERY [--json]
 
-Notes whose title or body has QUERY (any case), then matching log lines.
+Cards whose title or description has QUERY (any case), then comments and
+file names.
 `,
 			true
 	case "sql":
@@ -78,70 +70,73 @@ Notes whose title or body has QUERY (any case), then matching log lines.
 
 One read-only statement; rows print tab-separated under a header.
 
-  notes(id, kind, parent, title, body, done, done_on, created, updated,
-        deleted, ...)
-  logs(id, note, day, minute, text, deleted, ...)
+  boards(id, title, pos, archived)
+  lists(id, board, title, pos, archived)
+  cards(id, list, title, body, pos, labels, cover, created, opened, archived)
+  labels(id, board, slot, name, tint)
+  items(id, card, text, done, pos)
+  events(id, card, kind, text, at)        kind: 0 comment, 1 activity
+  files(id, card, kind, path, name, size, w, h, count, added)
 
-kind: 0 page, 1 board, 2 list, 3 task. parent 0 is the top. Days count from
-1970-01-01. A log with note 0 is a line on that day's Today. Skip deleted = 1.
+Times are unix seconds; archived is 0 or when. A card's labels is a bit
+mask of its board's label slots.
 
-  systemv2 sql "select id, title from notes where kind = 3 and done = 0 and deleted = 0"
+  systemv2 sql "select id, title from cards where archived = 0"
 `,
 			true
 	case "add":
 		return `Usage: systemv2 add KIND ... [--json]
 
-  add task TITLE [--list LIST] [--today] [--body TEXT]   no --list: unfiled
-  add sub TASK TITLE                                     a subtask
-  add page TITLE [--in PAGE] [--body TEXT]               no --in: top level
   add board TITLE
   add list BOARD TITLE
+  add card LIST TITLE [--body TEXT]
+  add item CARD TEXT          a checklist item
+  add comment CARD TEXT
 
-Prints the new note's id.
-`,
-			true
-	case "log":
-		return `Usage: systemv2 log TEXT [--on REF] [--json]
-
-A line on Today, or with --on on a task's or page's log.
+Prints the new row's ref.
 `,
 			true
 	case "edit":
-		return `Usage: systemv2 edit REF [--title T] [--body TEXT] [--append TEXT] [--json]
+		return `Usage: systemv2 edit REF [--title T] [--body TEXT]
 
---body replaces the body, --append adds a line to it. TEXT - reads stdin.
-`,
-			true
-	case "done", "undone":
-		return `Usage: systemv2 done REF...
-       systemv2 undone REF...
-
-Ticks tasks, or unticks them.
-`, true
-	case "today", "untoday":
-		return `Usage: systemv2 today REF...
-       systemv2 untoday REF...
-
-Puts tasks on Today, where they stay until done, or takes them off.
+--body sets a card's description. TEXT - reads stdin.
 `,
 			true
 	case "mv":
-		return `Usage: systemv2 mv REF TO [--json]
+		return `Usage: systemv2 mv CARD LIST
 
-  task  to a LIST, a TASK (as its subtask) or unfiled
-  page  to a PAGE or root
-  list  to a BOARD
+Moves a card to the end of a list, on any board.
+`, true
+	case "check", "uncheck":
+		return `Usage: systemv2 check CARD N
+       systemv2 uncheck CARD N
+
+Ticks or unticks a card's N-th checklist item, from 1.
 `,
 			true
-	case "rm":
-		return `Usage: systemv2 rm REF...
+	case "label", "unlabel":
+		return `Usage: systemv2 label CARD NAME...
+       systemv2 unlabel CARD NAME...
 
-Deletes notes and everything under them.
+Puts labels on a card, making them on its board if new, or takes them off.
+`,
+			true
+	case "attach":
+		return `Usage: systemv2 attach CARD PATH...
+
+Links files or folders to a card, where they lie.
 `, true
+	case "archive", "restore":
+		return `Usage: systemv2 archive REF...
+       systemv2 restore REF...
+
+Archives boards, lists or cards, or brings them back.
+`,
+			true
 	case "seed":
 		return `Usage: systemv2 seed SCENARIO [--force]
 
-Replaces the store at $SV2_DB with sample, empty, stale, big or edge.
+Replaces the store at $SV2_DB with sample, empty, big or edge.
 --force allows the real store.
 `,
 			true
@@ -149,7 +144,6 @@ Replaces the store at $SV2_DB with sample, empty, stale, big or edge.
 	return "", false
 }
 
-// cli_help answers help, -h and --help, alone or after a command.
 @(private = "file")
 cli_help :: proc(args: []string) -> (text: string, code: int, ok: bool) {
 	topic: string
@@ -186,9 +180,9 @@ Cli :: struct {
 cli: Cli
 
 @(private = "file")
-VALUE_FLAGS :: []string{"list", "body", "title", "on", "in", "append"}
+VALUE_FLAGS :: []string{"body", "title"}
 @(private = "file")
-BOOL_FLAGS :: []string{"json", "done", "today"}
+BOOL_FLAGS :: []string{"json"}
 
 // cli_main runs a command given on the command line instead of opening the
 // window. It returns the exit code.
@@ -197,10 +191,7 @@ cli_main :: proc(args: []string) -> int {
 		cli_print(text, code)
 		return code
 	}
-	switch args[0] {
-	case "seed":
-		return cli_seed(args[1:])
-	}
+	if args[0] == "seed" do return cli_seed(args[1:])
 	input := ""
 	for a in args do if a == "-" {
 		data, err := os.read_entire_file_from_file(os.stdin, context.allocator)
@@ -211,7 +202,6 @@ cli_main :: proc(args: []string) -> int {
 		cli_print(out, code)
 		return code
 	}
-	db.today = current_day()
 	if !db_open(cli = true) {
 		fmt.eprintln("systemv2: the store is locked: the app has it open but doesn't answer on", socket_path())
 		return 1
@@ -242,29 +232,33 @@ cli_run :: proc(args: []string, input: string) -> (string, int) {
 	if !parse_args(args) do return strings.to_string(cli.out), cli.code
 	cli.json = "json" in cli.opts
 	if len(cli.pos) == 0 {
-		say_out(CLI_HELP)
+		say(CLI_HELP)
 		return strings.to_string(cli.out), 0
 	}
 	cmd, rest := cli.pos[0], cli.pos[1:]
 	switch cmd {
 	case "help":
-		say_out(CLI_HELP)
+		say(CLI_HELP)
 	case "ls":
 		cmd_ls(rest)
 	case "show":
-		if need(rest, 1, "show REF") do cmd_show(rest[0])
+		if need(rest, 1, "show CARD") do if c := resolve_card(rest[0]); c != 0 do cmd_show(c)
 	case "search":
 		if need(rest, 1, "search QUERY") do cmd_search(strings.join(rest, " ", context.temp_allocator))
 	case "add":
 		cmd_add(rest)
-	case "log":
-		if need(rest, 1, "log TEXT [--on TASK]") do cmd_log(strings.join(rest, " ", context.temp_allocator))
 	case "edit":
-		if need(rest, 1, "edit REF [--title T] [--body TEXT] [--append TEXT]") do cmd_edit(rest[0])
-	case "done", "undone", "today", "untoday", "rm":
-		if need(rest, 1, fmt.tprintf("%s REF...", cmd)) do cmd_each(cmd, rest)
+		if need(rest, 1, "edit REF [--title T] [--body TEXT]") do cmd_edit(rest[0])
 	case "mv":
-		if need(rest, 2, "mv REF TO") do cmd_mv(rest[0], rest[1])
+		if need(rest, 2, "mv CARD LIST") do cmd_mv(rest[0], rest[1])
+	case "check", "uncheck":
+		if need(rest, 2, fmt.tprintf("%s CARD N", cmd)) do cmd_check(rest[0], rest[1], cmd == "check")
+	case "label", "unlabel":
+		if need(rest, 2, fmt.tprintf("%s CARD NAME...", cmd)) do cmd_label(rest[0], rest[1:], cmd == "label")
+	case "attach":
+		if need(rest, 2, "attach CARD PATH...") do cmd_attach(rest[0], rest[1:])
+	case "archive", "restore":
+		if need(rest, 1, fmt.tprintf("%s REF...", cmd)) do cmd_archive(rest, cmd == "archive")
 	case "sql":
 		if need(rest, 1, "sql QUERY") do cmd_sql(strings.join(rest, " ", context.temp_allocator))
 	case:
@@ -282,7 +276,7 @@ parse_args :: proc(args: []string) -> bool {
 			break
 		}
 		if !strings.has_prefix(a, "--") {
-			append(&cli.pos, a)
+			append(&cli.pos, a == "-" ? cli.in_ : a)
 			continue
 		}
 		name, value := a[2:], ""
@@ -314,7 +308,7 @@ parse_args :: proc(args: []string) -> bool {
 }
 
 @(private = "file")
-say_out :: proc(format: string, args: ..any) {
+say :: proc(format: string, args: ..any) {
 	fmt.sbprintf(&cli.out, format, ..args)
 }
 
@@ -345,151 +339,119 @@ need :: proc(rest: []string, n: int, form: string) -> bool {
 	return false
 }
 
+// Finding what a ref means.
+
 @(private = "file")
-opt :: proc(name: string) -> (string, bool) {
-	v, ok := cli.opts[name]
-	return v, ok
+Ref :: union {
+	Board_Id,
+	List_Id,
+	Card_Id,
 }
 
-// Finding notes.
+@(private = "file")
+Ref_Kinds :: bit_set[enum {
+	Board,
+	List,
+	Card,
+}]
 
 @(private = "file")
-Kinds :: bit_set[Kind]
+live_board :: proc(b: Board_Id) -> bool {return int(b) > 0 && int(b) < len(db.boards) && !board(b).deleted}
 @(private = "file")
-ANY :: Kinds{.Page, .Board, .List, .Task}
+live_list :: proc(l: List_Id) -> bool {return(
+		int(l) > 0 &&
+		int(l) < len(db.lists) &&
+		!list(l).deleted &&
+		!board(list(l).board).deleted \
+	)}
+@(private = "file")
+live_card :: proc(c: Card_Id) -> bool {return(
+		int(c) > 0 &&
+		int(c) < len(db.cards) &&
+		!card(c).deleted &&
+		live_list(card(c).list) \
+	)}
 
-// resolve finds the one note of kinds a ref means, or says why not and
-// gives 0.
+// resolve finds the one row of kinds a ref means, or says why not.
 @(private = "file")
-resolve :: proc(ref: string, kinds := ANY) -> Note_Id {
+resolve :: proc(ref: string, kinds: Ref_Kinds) -> Ref {
 	s := strings.trim_prefix(ref, "#")
-	if v, ok := strconv.parse_int(s); ok {
-		n := note(Note_Id(v))
-		if v <= 0 || v >= len(db.notes) || n.deleted {
-			fail("no note #%d", v)
-			return 0
-		}
-		if n.kind not_in kinds {
-			fail("#%d is a %s, not a %s", v, kind_name(Note_Id(v)), kinds_name(kinds))
-			return 0
-		}
-		return Note_Id(v)
-	}
-	exact := make([dynamic]Note_Id, context.temp_allocator)
-	part := make([dynamic]Note_Id, context.temp_allocator)
-	for n, i in db.notes {
-		if i == 0 || n.deleted || n.kind not_in kinds do continue
-		if strings.equal_fold(n.title, ref) do append(&exact, Note_Id(i))
-		else if index_fold(n.title, ref) >= 0 do append(&part, Note_Id(i))
-	}
-	found := len(exact) > 0 ? exact[:] : part[:]
-	switch len(found) {
-	case 1:
-		return found[0]
-	case 0:
-		fail("no %s called %q", kinds_name(kinds), ref)
-	case:
-		fail("%q could be %d notes; give an id:", ref, len(found))
-		for nid, k in found {
-			if k == 12 {
-				line("  ...")
-				break
+	if len(s) > 0 {
+		prefix := s[0]
+		num := s
+		if prefix == 'b' || prefix == 'l' || prefix == 'c' do num = s[1:]
+		if n, ok := strconv.parse_int(num); ok && len(num) > 0 {
+			switch {
+			case prefix == 'b' && .Board in kinds && live_board(Board_Id(n)):
+				return Board_Id(n)
+			case prefix == 'l' && .List in kinds && live_list(List_Id(n)):
+				return List_Id(n)
+			case (prefix == 'c' || num == s) && .Card in kinds && live_card(Card_Id(n)):
+				return Card_Id(n)
 			}
-			line("  #%d %s %q%s", nid, kind_name(nid), note(nid).title, where_suffix(nid))
+			fail("no %s %s", kinds_name(kinds), ref)
+			return nil
 		}
 	}
-	return 0
+	exact := make([dynamic]Ref, context.temp_allocator)
+	part := make([dynamic]Ref, context.temp_allocator)
+	match :: proc(title, q: string, r: Ref, exact, part: ^[dynamic]Ref) {
+		if strings.equal_fold(title, q) do append(exact, r)
+		else if index_fold(title, q) >= 0 do append(part, r)
+	}
+	if .Board in kinds do for b, i in db.boards do if i > 0 && !b.deleted do match(b.title, s, Board_Id(i), &exact, &part)
+	if .List in kinds do for l, i in db.lists do if live_list(List_Id(i)) do match(l.title, s, List_Id(i), &exact, &part)
+	if .Card in kinds do for c, i in db.cards do if live_card(Card_Id(i)) do match(c.title, s, Card_Id(i), &exact, &part)
+	found := len(exact) > 0 ? exact[:] : part[:]
+	if len(found) == 1 do return found[0]
+	if len(found) == 0 {
+		fail("no %s matches %q", kinds_name(kinds), ref)
+		return nil
+	}
+	fail("%q matches %d; use a ref:", ref, len(found))
+	for r in found[:min(len(found), 10)] do line("  %s  %s", ref_name(r), ref_where(r))
+	return nil
 }
 
 @(private = "file")
-kind_name :: proc(nid: Note_Id) -> string {
-	if is_subtask(nid) do return "subtask"
-	switch note(nid).kind {
-	case .Page:
-		return "page"
-	case .Board:
-		return "board"
-	case .List:
-		return "list"
-	case .Task:
-		return "task"
+resolve_card :: proc(ref: string) -> Card_Id {
+	c, _ := resolve(ref, {.Card}).(Card_Id)
+	return c
+}
+
+@(private = "file")
+kinds_name :: proc(k: Ref_Kinds) -> string {
+	if k == {.Card} do return "card"
+	if k == {.List} do return "list"
+	if k == {.Board} do return "board"
+	return "board, list or card"
+}
+
+@(private = "file")
+ref_name :: proc(r: Ref) -> string {
+	switch v in r {
+	case Board_Id:
+		return fmt.tprintf("b%d", v)
+	case List_Id:
+		return fmt.tprintf("l%d", v)
+	case Card_Id:
+		return fmt.tprintf("c%d", v)
 	}
 	return ""
 }
 
 @(private = "file")
-kinds_name :: proc(k: Kinds) -> string {
-	if k == ANY do return "note"
-	names := make([dynamic]string, context.temp_allocator)
-	if .Page in k do append(&names, "page")
-	if .Board in k do append(&names, "board")
-	if .List in k do append(&names, "list")
-	if .Task in k do append(&names, "task")
-	return strings.join(names[:], " or ", context.temp_allocator)
-}
-
-// where_of says where a note sits: "Backlog / Doing", "unfiled", "in task
-// #4", "projects / notes app".
-@(private = "file")
-where_of :: proc(nid: Note_Id) -> string {
-	n := note(nid)
-	switch n.kind {
-	case .Task:
-		if is_subtask(nid) do return fmt.tprintf("under #%d %s", n.parent, note(n.parent).title)
-		if n.parent == 0 do return "unfiled"
-		b, l := board_of(nid)
-		return fmt.tprintf("%s / %s", note(b).title, note(l).title)
-	case .List:
-		return note(n.parent).title
-	case .Page:
-		return path_of(nid)
-	case .Board:
+ref_where :: proc(r: Ref) -> string {
+	switch v in r {
+	case Board_Id:
+		return fmt.tprintf("%s (board)", untitled(board(v).title))
+	case List_Id:
+		return fmt.tprintf("%s (list on %s)", untitled(list(v).title), untitled(board(list(v).board).title))
+	case Card_Id:
+		return fmt.tprintf("%s (%s)", untitled(card(v).title), card_path(v))
 	}
 	return ""
 }
-
-@(private = "file")
-where_suffix :: proc(nid: Note_Id) -> string {
-	w := where_of(nid)
-	return w == "" ? "" : fmt.tprintf(" (%s)", w)
-}
-
-@(private = "file")
-iso :: proc(d: Day) -> string {
-	if d == 0 do return ""
-	y, m, dd := civil(d)
-	return fmt.tprintf("%04d-%02d-%02d", y, m, dd)
-}
-
-// unfiled_tasks are the open tasks on no list, such as those made on Today.
-@(private = "file")
-unfiled_tasks :: proc() -> []Note_Id {
-	out := make([dynamic]Note_Id, context.temp_allocator)
-	for &n, i in db.notes do if i > 0 && !n.deleted && n.kind == .Task && n.parent == 0 && !n.done do append(&out, Note_Id(i))
-	return out[:]
-}
-
-// task_line is a task in one line: "#12 [ ] title  · today  · 1/3 subtasks".
-@(private = "file")
-task_line :: proc(nid: Note_Id, indent: int, with_where := false) {
-	n := note(nid)
-	b := strings.builder_make(context.temp_allocator)
-	for _ in 0 ..< indent do strings.write_string(&b, "  ")
-	fmt.sbprintf(&b, "#%d [%s] %s", nid, n.done ? "x" : " ", n.title)
-	if with_where do fmt.sbprintf(&b, "  · %s", where_of(nid))
-	if n.kind == .Task && on_today(n) && !n.done do strings.write_string(&b, "  · today")
-	if n.done && n.done_on != 0 do fmt.sbprintf(&b, "  · done %s", day_short(n.done_on))
-	if d, t := subtask_counts(nid); t > 0 do fmt.sbprintf(&b, "  · %d/%d subtasks", d, t)
-	line("%s", strings.to_string(b))
-}
-
-@(private = "file")
-task_tree :: proc(nid: Note_Id, indent: int, with_where := false) {
-	task_line(nid, indent, with_where)
-	for s in children(nid, .Task) do task_tree(s, indent + 1)
-}
-
-// JSON.
 
 @(private = "file")
 jstr :: proc(b: ^strings.Builder, s: string) {
@@ -521,540 +483,361 @@ jkey :: proc(b: ^strings.Builder, k: string, first := false) {
 	strings.write_byte(b, ':')
 }
 
-// note_json writes a note as an object; deep adds its body and, for tasks,
-// subtasks as objects.
 @(private = "file")
-note_json :: proc(b: ^strings.Builder, nid: Note_Id, deep := false) {
-	n := note(nid)
-	strings.write_byte(b, '{')
-	jkey(b, "id", true)
-	fmt.sbprintf(b, "%d", nid)
-	jkey(b, "kind")
-	jstr(b, kind_name(nid))
-	jkey(b, "title")
+card_json :: proc(b: ^strings.Builder, c: Card_Id) {
+	n := card(c)
+	k := card_counts(c)
+	fmt.sbprintf(b, `{{"ref":"c%d","title":`, c)
 	jstr(b, n.title)
-	jkey(b, "parent")
-	fmt.sbprintf(b, "%d", n.parent)
-	jkey(b, "where")
-	jstr(b, where_of(nid))
-	if n.kind == .Task {
-		jkey(b, "done")
-		fmt.sbprintf(b, "%v", n.done)
-		jkey(b, "done_on")
-		jstr(b, iso(n.done_on))
-		jkey(b, "unfiled")
-		fmt.sbprintf(b, "%v", n.parent == 0)
-		jkey(b, "today")
-		fmt.sbprintf(b, "%v", on_today(n) && !n.done)
+	jkey(b, "board")
+	jstr(b, board(board_of(c)).title)
+	jkey(b, "list")
+	jstr(b, list(n.list).title)
+	jkey(b, "labels")
+	strings.write_byte(b, '[')
+	for l, i in card_labels(c) {
+		if i > 0 do strings.write_byte(b, ',')
+		jstr(b, label(l).name)
 	}
-	jkey(b, "created")
-	jstr(b, iso(n.created))
-	jkey(b, "updated")
-	jstr(b, iso(n.updated))
-	if deep {
-		jkey(b, "body")
-		jstr(b, n.body)
-	}
-	if n.kind == .Task {
-		jkey(b, "subtasks")
-		strings.write_byte(b, '[')
-		for s, k in children(nid, .Task) {
-			if k > 0 do strings.write_byte(b, ',')
-			note_json(b, s, deep)
-		}
-		strings.write_byte(b, ']')
-	}
-	strings.write_byte(b, '}')
+	strings.write_byte(b, ']')
+	fmt.sbprintf(
+		b,
+		`,"items":%d,"done":%d,"comments":%d,"files":%d,"archived":%v}}`,
+		k.items,
+		k.done,
+		k.comments,
+		k.files,
+		n.archived != 0,
+	)
 }
 
 @(private = "file")
-notes_json :: proc(ids: []Note_Id, deep := false) {
+card_line :: proc(c: Card_Id, indent: string) {
+	n := card(c)
+	extra := make([dynamic]string, context.temp_allocator)
+	for l in card_labels(c) do append(&extra, fmt.tprintf("[%s]", label(l).name))
+	k := card_counts(c)
+	if k.items > 0 do append(&extra, fmt.tprintf("%d/%d", k.done, k.items))
+	if k.comments > 0 do append(&extra, fmt.tprintf("%d comment%s", k.comments, k.comments == 1 ? "" : "s"))
+	if k.files > 0 do append(&extra, fmt.tprintf("%d file%s", k.files, k.files == 1 ? "" : "s"))
+	if len(extra) == 0 do line("%sc%d  %s", indent, c, untitled(n.title))
+	else do line("%sc%d  %s  %s", indent, c, untitled(n.title), strings.join(extra[:], " ", context.temp_allocator))
+}
+
+@(private = "file")
+cmd_ls :: proc(rest: []string) {
+	if len(rest) == 0 {
+		if cli.json {
+			b := &cli.out
+			strings.write_byte(b, '[')
+			for bd, i in boards_live() {
+				if i > 0 do strings.write_byte(b, ',')
+				fmt.sbprintf(b, `{{"ref":"b%d","title":`, bd)
+				jstr(b, board(bd).title)
+				jkey(b, "lists")
+				strings.write_byte(b, '[')
+				for l, j in lists_of(bd) {
+					if j > 0 do strings.write_byte(b, ',')
+					fmt.sbprintf(b, `{{"ref":"l%d","title":`, l)
+					jstr(b, list(l).title)
+					fmt.sbprintf(b, `,"cards":%d}}`, len(cards_of(l)))
+				}
+				strings.write_string(b, "]}")
+			}
+			strings.write_string(b, "]\n")
+			return
+		}
+		for bd in boards_live() {
+			line("b%d  %s", bd, untitled(board(bd).title))
+			for l in lists_of(bd) do line("  l%d  %s  (%d)", l, untitled(list(l).title), len(cards_of(l)))
+		}
+		return
+	}
+	switch r in resolve(rest[0], {.Board, .List}) {
+	case Board_Id:
+		if cli.json {
+			ls_json(lists_of(r))
+			return
+		}
+		for l in lists_of(r) {
+			line("l%d  %s", l, untitled(list(l).title))
+			for c in cards_of(l) do card_line(c, "  ")
+		}
+	case List_Id:
+		if cli.json {
+			ls_json({r})
+			return
+		}
+		for c in cards_of(r) do card_line(c, "")
+	case Card_Id:
+	}
+}
+
+@(private = "file")
+ls_json :: proc(ls: []List_Id) {
 	b := &cli.out
 	strings.write_byte(b, '[')
-	for nid, k in ids {
-		if k > 0 do strings.write_byte(b, ',')
-		note_json(b, nid, deep)
+	for l, i in ls {
+		if i > 0 do strings.write_byte(b, ',')
+		fmt.sbprintf(b, `{{"ref":"l%d","title":`, l)
+		jstr(b, list(l).title)
+		jkey(b, "cards")
+		strings.write_byte(b, '[')
+		for c, j in cards_of(l) {
+			if j > 0 do strings.write_byte(b, ',')
+			card_json(b, c)
+		}
+		strings.write_string(b, "]}")
 	}
 	strings.write_string(b, "]\n")
 }
 
 @(private = "file")
-log_json :: proc(b: ^strings.Builder, li: int) {
-	l := db.logs[li]
-	strings.write_byte(b, '{')
-	jkey(b, "day", true)
-	jstr(b, iso(l.day))
-	jkey(b, "task")
-	fmt.sbprintf(b, "%d", l.note)
-	jkey(b, "text")
-	jstr(b, l.text)
-	strings.write_byte(b, '}')
-}
-
-// Reading.
-
-@(private = "file")
-open_tasks :: proc(parent: Note_Id) -> []Note_Id {
-	out := make([dynamic]Note_Id, context.temp_allocator)
-	for t in children(parent, .Task) do if "done" in cli.opts || !note(t).done do append(&out, t)
-	return out[:]
-}
-
-@(private = "file")
-cmd_ls :: proc(rest: []string) {
-	what := len(rest) > 0 ? strings.join(rest, " ", context.temp_allocator) : ""
-	switch what {
-	case "":
-		ls_overview()
-	case "today":
-		ls_today()
-	case "unfiled":
-		tasks := unfiled_tasks()
-		if cli.json do notes_json(tasks)
-		else {
-			if len(tasks) == 0 do line("No unfiled tasks.")
-			for t in tasks do task_tree(t, 0)
-		}
-	case "boards":
-		ls_boards(false)
-	case "pages":
-		if cli.json do pages_json(&cli.out, 0)
-		else do page_tree(0, 0)
-	case:
-		nid := resolve(what)
-		if nid == 0 do return
-		ls_note(nid)
-	}
-}
-
-@(private = "file")
-ls_overview :: proc() {
+cmd_show :: proc(c: Card_Id) {
+	n := card(c)
 	if cli.json {
 		b := &cli.out
-		strings.write_byte(b, '{')
-		jkey(b, "today", true)
-		fmt.sbprintf(b, "%d", today_count())
-		jkey(b, "unfiled")
-		fmt.sbprintf(b, "%d", len(unfiled_tasks()))
-		jkey(b, "boards")
-		boards_json(b)
-		jkey(b, "pages")
-		pages_json(b, 0)
-		strings.write_string(b, "}\n")
-		return
-	}
-	line("Today: %d open (ls today)", today_count())
-	line("Unfiled: %d (ls unfiled)", len(unfiled_tasks()))
-	line("")
-	ls_boards(true)
-	line("")
-	line("Pages:")
-	page_tree(0, 1)
-}
-
-@(private = "file")
-boards_json :: proc(b: ^strings.Builder) {
-	strings.write_byte(b, '[')
-	for bd, k in of_kind(.Board) {
-		if k > 0 do strings.write_byte(b, ',')
-		strings.write_byte(b, '{')
-		jkey(b, "id", true)
-		fmt.sbprintf(b, "%d", bd)
-		jkey(b, "title")
-		jstr(b, note(bd).title)
-		jkey(b, "lists")
-		strings.write_byte(b, '[')
-		for l, j in children(bd, .List) {
-			if j > 0 do strings.write_byte(b, ',')
-			fmt.sbprintf(b, `{{"id":%d,"title":`, l)
-			jstr(b, note(l).title)
-			fmt.sbprintf(b, `,"open":%d}}`, len(open_tasks(l)))
-		}
-		strings.write_string(b, "]}")
-	}
-	strings.write_byte(b, ']')
-}
-
-@(private = "file")
-pages_json :: proc(b: ^strings.Builder, parent: Note_Id) {
-	strings.write_byte(b, '[')
-	for p, k in children(parent, .Page) {
-		if k > 0 do strings.write_byte(b, ',')
-		fmt.sbprintf(b, `{{"id":%d,"title":`, p)
-		jstr(b, note(p).title)
-		strings.write_string(b, `,"pages":`)
-		pages_json(b, p)
-		strings.write_byte(b, '}')
-	}
-	strings.write_byte(b, ']')
-}
-
-@(private = "file")
-ls_boards :: proc(heading: bool) {
-	if cli.json {
-		boards_json(&cli.out)
-		strings.write_byte(&cli.out, '\n')
-		return
-	}
-	if heading do line("Boards:")
-	boards := of_kind(.Board)
-	if len(boards) == 0 do line("  none")
-	for bd in boards {
-		line("  #%d %s", bd, note(bd).title)
-		for l in children(bd, .List) do line("    #%d %s (%d open)", l, note(l).title, len(open_tasks(l)))
-	}
-}
-
-@(private = "file")
-page_tree :: proc(parent: Note_Id, indent: int) {
-	pages := children(parent, .Page)
-	if parent == 0 && len(pages) == 0 do line("  none")
-	for p in pages {
-		line("%s#%d %s", strings.repeat("  ", indent, context.temp_allocator), p, note(p).title)
-		page_tree(p, indent + 1)
-	}
-}
-
-// ls_today lists Today in its order: tasks with their subtasks, and the
-// day's own lines.
-@(private = "file")
-ls_today :: proc() {
-	Item :: struct {
-		at:   f32,
-		task: Note_Id,
-		li:   int,
-	}
-	items := make([dynamic]Item, context.temp_allocator)
-	for t in today_tasks() do append(&items, Item{note(t).today_at, t, -1})
-	for l, i in db.logs do if !l.deleted && l.note == 0 && l.day == db.today do append(&items, Item{l.order, 0, i})
-	slice.stable_sort_by(items[:], proc(a, b: Item) -> bool {return a.at < b.at})
-	if cli.json {
-		b := &cli.out
-		strings.write_byte(b, '[')
-		for it, k in items {
-			if k > 0 do strings.write_byte(b, ',')
-			if it.task != 0 do note_json(b, it.task)
-			else do log_json(b, it.li)
-		}
-		strings.write_string(b, "]\n")
-		return
-	}
-	line("%s", day_long(db.today))
-	if len(items) == 0 do line("Nothing on Today.")
-	for it in items {
-		if it.task == 0 {
-			l := db.logs[it.li]
-			line("- %s", l.text)
-			continue
-		}
-		task_tree(it.task, 0, true)
-		for li in note_lines(it.task, db.today) do line("    %s", db.logs[li].text)
-	}
-}
-
-@(private = "file")
-ls_note :: proc(nid: Note_Id) {
-	n := note(nid)
-	switch n.kind {
-	case .Board:
-		if cli.json {
-			ids := make([dynamic]Note_Id, context.temp_allocator)
-			for l in children(nid, .List) do append(&ids, ..open_tasks(l))
-			notes_json(ids[:])
-			return
-		}
-		for l in children(nid, .List) {
-			line("#%d %s", l, note(l).title)
-			for t in open_tasks(l) do task_tree(t, 1)
-		}
-	case .List:
-		if cli.json do notes_json(open_tasks(nid))
-		else do for t in open_tasks(nid) do task_tree(t, 0)
-	case .Task:
-		if cli.json do notes_json(children(nid, .Task))
-		else do for t in children(nid, .Task) do task_tree(t, 0)
-	case .Page:
-		if cli.json do notes_json(children(nid, .Page))
-		else do page_tree(nid, 0)
-	}
-}
-
-@(private = "file")
-cmd_show :: proc(ref: string) {
-	nid := resolve(ref)
-	if nid == 0 do return
-	n := note(nid)
-	logs := logs_of(nid)
-	if cli.json {
-		b := &cli.out
-		note_json(b, nid, true)
+		card_json(b, c)
 		strings.pop_byte(b)
-		jkey(b, "log")
+		jkey(b, "body")
+		jstr(b, n.body)
+		jkey(b, "checklist")
 		strings.write_byte(b, '[')
-		for li, k in logs {
-			if k > 0 do strings.write_byte(b, ',')
-			log_json(b, li)
+		for it, i in items_of(c) {
+			if i > 0 do strings.write_byte(b, ',')
+			strings.write_string(b, `{"text":`)
+			jstr(b, db.items[it].text)
+			fmt.sbprintf(b, `,"done":%v}}`, db.items[it].done)
+		}
+		strings.write_byte(b, ']')
+		jkey(b, "attachments")
+		strings.write_byte(b, '[')
+		for f, i in files_of(c) {
+			if i > 0 do strings.write_byte(b, ',')
+			strings.write_string(b, `{"name":`)
+			jstr(b, db.files[f].name)
+			jkey(b, "path")
+			jstr(b, db.files[f].path)
+			strings.write_byte(b, '}')
+		}
+		strings.write_byte(b, ']')
+		jkey(b, "events")
+		strings.write_byte(b, '[')
+		for e, i in events_of(c) {
+			ev := db.events[e]
+			if i > 0 do strings.write_byte(b, ',')
+			fmt.sbprintf(b, `{{"kind":"%s","at":%d,"text":`, ev.kind == .Comment ? "comment" : "activity", ev.at)
+			jstr(b, ev.text)
+			strings.write_byte(b, '}')
 		}
 		strings.write_string(b, "]}\n")
 		return
 	}
-	line("#%d %s: %s", nid, kind_name(nid), n.title)
-	if w := where_of(nid); w != "" do line("in: %s", w)
-	if n.kind == .Task {
-		status := n.done ? fmt.tprintf("done %s", day_short(n.done_on)) : "open"
-		line("status: %s", status)
-		if on_today(n) && !n.done do line("on today")
+	line("c%d  %s", c, untitled(n.title))
+	line("in %s%s", card_path(c), n.archived != 0 ? " (archived)" : "")
+	if ls := card_labels(c); len(ls) > 0 {
+		names := make([dynamic]string, context.temp_allocator)
+		for l in ls do append(&names, label(l).name)
+		line("labels: %s", strings.join(names[:], ", ", context.temp_allocator))
 	}
-	line("created %s, updated %s", day_short(n.created), day_short(n.updated))
-	if n.body != "" {
-		line("")
-		line("%s", n.body)
+	if n.body != "" do line("\n%s", n.body)
+	if items := items_of(c); len(items) > 0 {
+		line("\nChecklist")
+		for it, i in items do line("  %d [%s] %s", i + 1, db.items[it].done ? "x" : " ", db.items[it].text)
 	}
-	if subs := children(nid, .Task); len(subs) > 0 {
-		line("")
-		line("subtasks:")
-		for s in subs do task_tree(s, 1)
+	if files := files_of(c); len(files) > 0 {
+		line("\nFiles")
+		for f in files do line("  %s  %s", db.files[f].name, db.files[f].path)
 	}
-	if kids := children(nid, .Page); len(kids) > 0 {
-		line("")
-		line("pages:")
-		page_tree(nid, 1)
-	}
-	if n.kind == .Board {
-		line("")
-		for l in children(nid, .List) do line("list #%d %s (%d open)", l, note(l).title, len(open_tasks(l)))
-	}
-	if len(logs) > 0 {
-		line("")
-		line("log:")
-		for li in logs do line("  %s %s", day_short(db.logs[li].day), db.logs[li].text)
+	if events := events_of(c); len(events) > 0 {
+		line("\nComments and activity")
+		for e in events {
+			ev := db.events[e]
+			line("  %s  %s%s", ago(ev.at), ev.kind == .Activity ? "· " : "", ev.text)
+		}
 	}
 }
 
 @(private = "file")
 cmd_search :: proc(q: string) {
-	hits := make([dynamic]Note_Id, context.temp_allocator)
-	for n, i in db.notes {
-		if i == 0 || n.deleted do continue
-		if index_fold(n.title, q) >= 0 || index_fold(n.body, q) >= 0 do append(&hits, Note_Id(i))
+	hits := make([dynamic]Card_Id, context.temp_allocator)
+	for c, i in db.cards {
+		if !live_card(Card_Id(i)) do continue
+		if index_fold(c.title, q) >= 0 || index_fold(c.body, q) >= 0 do append(&hits, Card_Id(i))
 	}
-	lines := make([dynamic]int, context.temp_allocator)
-	for l, i in db.logs do if !l.deleted && index_fold(l.text, q) >= 0 do append(&lines, i)
-	slice.sort_by(lines[:], proc(a, b: int) -> bool {return db.logs[a].day > db.logs[b].day})
+	comments := make([dynamic]int, context.temp_allocator)
+	for e, i in db.events do if i > 0 && !e.deleted && e.kind == .Comment && live_card(e.card) && index_fold(e.text, q) >= 0 do append(&comments, i)
+	files := make([dynamic]int, context.temp_allocator)
+	for f, i in db.files do if i > 0 && !f.deleted && live_card(f.card) && index_fold(f.name, q) >= 0 do append(&files, i)
 	if cli.json {
 		b := &cli.out
-		strings.write_string(b, `{"notes":`)
-		notes_json(hits[:])
-		strings.pop_byte(b)
-		strings.write_string(b, `,"log":[`)
-		for li, k in lines {
-			if k > 0 do strings.write_byte(b, ',')
-			log_json(b, li)
+		strings.write_string(b, `{"cards":[`)
+		for c, i in hits {
+			if i > 0 do strings.write_byte(b, ',')
+			card_json(b, c)
+		}
+		strings.write_string(b, `],"comments":[`)
+		for e, i in comments {
+			if i > 0 do strings.write_byte(b, ',')
+			fmt.sbprintf(b, `{{"card":"c%d","text":`, db.events[e].card)
+			jstr(b, db.events[e].text)
+			strings.write_byte(b, '}')
+		}
+		strings.write_string(b, `],"files":[`)
+		for f, i in files {
+			if i > 0 do strings.write_byte(b, ',')
+			fmt.sbprintf(b, `{{"card":"c%d","name":`, db.files[f].card)
+			jstr(b, db.files[f].name)
+			strings.write_byte(b, '}')
 		}
 		strings.write_string(b, "]}\n")
 		return
 	}
-	if len(hits) == 0 && len(lines) == 0 {
-		line("Nothing matches %q.", q)
-		return
-	}
-	for nid in hits {
-		n := note(nid)
-		if n.kind == .Task do task_line(nid, 0, true)
-		else do line("#%d %s %s%s", nid, kind_name(nid), n.title, where_suffix(nid))
-		if index_fold(n.title, q) < 0 do line("    %s", line_with(n.body, q))
-	}
-	for li in lines {
-		l := db.logs[li]
-		on := l.note == 0 ? "" : fmt.tprintf("  (#%d %s)", l.note, note(l.note).title)
-		line("%s %s%s", day_short(l.day), l.text, on)
+	for c in hits do line("c%d  %s  (%s)", c, untitled(card(c).title), card_path(c))
+	for e in comments do line("c%d  “%s”  (on %s)", db.events[e].card, db.events[e].text, untitled(card(db.events[e].card).title))
+	for f in files do line("c%d  %s  (file on %s)", db.files[f].card, db.files[f].name, untitled(card(db.files[f].card).title))
+	if len(hits) + len(comments) + len(files) == 0 {
+		fail("nothing matches %q", q)
 	}
 }
-
-// Writing.
 
 @(private = "file")
 cmd_add :: proc(rest: []string) {
-	if len(rest) < 2 {
-		usage("usage: systemv2 add task|sub|page|board|list ...; see systemv2 add --help")
+	if len(rest) == 0 {
+		usage("usage: systemv2 add board|list|card|item|comment ...; see systemv2 add --help")
 		return
 	}
-	body, has_body := opt("body")
-	nid: Note_Id
+	text :: proc(rest: []string) -> string {return strings.join(rest, " ", context.temp_allocator)}
+	done :: proc(r: string) {
+		if cli.json do line(`{"ref":"%s"}`, r)
+		else do line("%s", r)
+	}
 	switch rest[0] {
-	case "task":
-		parent: Note_Id
-		if l, ok := opt("list"); ok {
-			parent = resolve(l, {.List})
-			if parent == 0 do return
-		}
-		nid = new_note(.Task, parent, strings.join(rest[1:], " ", context.temp_allocator))
-		if "today" in cli.opts do put_on_today(nid)
-	case "sub":
-		if !need(rest, 3, "add sub TASK TITLE") do return
-		parent := resolve(rest[1], {.Task})
-		if parent == 0 do return
-		nid = new_note(.Task, parent, strings.join(rest[2:], " ", context.temp_allocator))
-	case "page":
-		parent: Note_Id
-		if p, ok := opt("in"); ok {
-			parent = resolve(p, {.Page})
-			if parent == 0 do return
-		}
-		nid = new_note(.Page, parent, strings.join(rest[1:], " ", context.temp_allocator))
 	case "board":
-		nid = new_note(.Board, 0, strings.join(rest[1:], " ", context.temp_allocator))
+		if need(rest[1:], 1, "add board TITLE") do done(ref_name(new_board(text(rest[1:]))))
 	case "list":
-		if !need(rest, 3, "add list BOARD TITLE") do return
-		board := resolve(rest[1], {.Board})
-		if board == 0 do return
-		nid = new_note(.List, board, strings.join(rest[2:], " ", context.temp_allocator))
+		if !need(rest[1:], 2, "add list BOARD TITLE") do return
+		if b, ok := resolve(rest[1], {.Board}).(Board_Id); ok do done(ref_name(new_list(b, text(rest[2:]))))
+	case "card":
+		if !need(rest[1:], 2, "add card LIST TITLE") do return
+		if l, ok := resolve(rest[1], {.List}).(List_Id); ok {
+			c := new_card(l, text(rest[2:]))
+			if body, has := cli.opts["body"]; has do set_text(&card(c).body, body)
+			done(ref_name(c))
+		}
+	case "item":
+		if !need(rest[1:], 2, "add item CARD TEXT") do return
+		if c := resolve_card(rest[1]); c != 0 {
+			add_item(c, text(rest[2:]))
+			done(ref_name(c))
+		}
+	case "comment":
+		if !need(rest[1:], 2, "add comment CARD TEXT") do return
+		if c := resolve_card(rest[1]); c != 0 {
+			add_comment(c, text(rest[2:]))
+			done(ref_name(c))
+		}
 	case:
-		usage("can't add a %q: task, sub, page, board or list", rest[0])
-		return
-	}
-	if has_body do set_text(&note(nid).body, body)
-	if cli.json do notes_json({nid})
-	else do line("added #%d %s %q%s", nid, kind_name(nid), note(nid).title, where_suffix(nid))
-}
-
-@(private = "file")
-cmd_log :: proc(text: string) {
-	on: Note_Id
-	if r, ok := opt("on"); ok {
-		on = resolve(r, {.Task, .Page})
-		if on == 0 do return
-	}
-	li := add_log(on, text)
-	if on != 0 do db.logs[li].order = f32(len(note_lines(on, db.today)))
-	if cli.json {
-		log_json(&cli.out, li)
-		strings.write_byte(&cli.out, '\n')
-	} else if on != 0 {
-		line("logged on #%d %s", on, note(on).title)
-	} else {
-		line("logged on %s", day_long(db.today))
+		usage("can't add %q; see systemv2 add --help", rest[0])
 	}
 }
 
 @(private = "file")
 cmd_edit :: proc(ref: string) {
-	nid := resolve(ref)
-	if nid == 0 do return
-	n := note(nid)
-	changed := false
-	if v, ok := opt("title"); ok {
-		set_text(&n.title, v)
-		changed = true
-	}
-	if v, ok := opt("body"); ok {
-		set_text(&n.body, v)
-		changed = true
-	}
-	if v, ok := opt("append"); ok {
-		sep := n.body == "" || strings.has_suffix(n.body, "\n") ? "" : "\n"
-		set_text(&n.body, strings.concatenate({n.body, sep, v}, context.temp_allocator))
-		changed = true
-	}
-	if !changed {
-		usage("edit what? --title, --body or --append")
+	r := resolve(ref, {.Board, .List, .Card})
+	if r == nil do return
+	title, has_title := cli.opts["title"]
+	body, has_body := cli.opts["body"]
+	if !has_title && !has_body {
+		usage("edit needs --title or --body")
 		return
 	}
-	touch(n)
-	if cli.json do notes_json({nid}, true)
-	else do line("edited #%d %s", nid, n.title)
-}
-
-@(private = "file")
-cmd_each :: proc(cmd: string, refs: []string) {
-	kinds := cmd == "rm" ? ANY : Kinds{.Task}
-	ids := make([dynamic]Note_Id, context.temp_allocator)
-	for r in refs {
-		nid := resolve(r, kinds)
-		if nid == 0 do return
-		append(&ids, nid)
+	switch v in r {
+	case Board_Id:
+		if has_title do set_text(&board(v).title, title)
+	case List_Id:
+		if has_title do set_text(&list(v).title, title)
+	case Card_Id:
+		if has_title do set_text(&card(v).title, title)
+		if has_body do set_text(&card(v).body, body)
 	}
-	for nid in ids {
-		n := note(nid)
-		switch cmd {
-		case "done":
-			set_done(nid, true)
-		case "undone":
-			set_done(nid, false)
-		case "today":
-			put_on_today(nid)
-		case "untoday":
-			take_off_today(nid)
-		case "rm":
-			delete_note(nid)
-		}
-		if !cli.json {
-			past := cmd
-			switch cmd {
-			case "undone":
-				past = "reopened"
-			case "today":
-				past = "put on Today"
-			case "untoday":
-				past = "taken off Today"
-			case "rm":
-				past = "deleted"
-			}
-			line("%s #%d %s", past, nid, n.title)
-		}
+	if has_body {
+		if _, is_card := r.(Card_Id); !is_card do fail("only cards have a description")
 	}
-	if cli.json do notes_json(ids[:])
 }
 
 @(private = "file")
 cmd_mv :: proc(ref, to: string) {
-	nid := resolve(ref, {.Task, .Page, .List})
-	if nid == 0 do return
-	n := note(nid)
-	switch n.kind {
-	case .Task:
-		if to == "unfiled" {
-			move_to_list(nid, 0)
-			break
-		}
-		dest := resolve(to, {.List, .Task})
-		if dest == 0 do return
-		if note(dest).kind == .List {
-			move_to_list(nid, dest)
-			break
-		}
-		if within(dest, nid) {
-			fail("can't put #%d under itself", nid)
-			return
-		}
-		n.parent = dest
-		n.order = order_before(children(dest, .Task), 1 << 30)
-		touch(n)
-	case .Page:
-		dest: Note_Id
-		if to != "root" {
-			dest = resolve(to, {.Page})
-			if dest == 0 do return
-			if within(dest, nid) {
-				fail("can't put #%d under itself", nid)
-				return
-			}
-		}
-		move_page(nid, dest, 1 << 30)
-	case .List:
-		dest := resolve(to, {.Board})
-		if dest == 0 do return
-		n.parent = dest
-		n.order = order_before(children(dest, .List), 1 << 30)
-		touch(n)
-	case .Board:
-	}
-	if cli.json do notes_json({nid})
-	else do line("moved #%d %s to %s", nid, n.title, where_of(nid))
+	c := resolve_card(ref)
+	if c == 0 do return
+	if l, ok := resolve(to, {.List}).(List_Id); ok do move_card(c, l, len(cards_of(l)))
 }
 
-// cmd_sql runs one read-only statement. The store is saved first so it
-// shows what the app shows.
+@(private = "file")
+cmd_check :: proc(ref, nth: string, done: bool) {
+	c := resolve_card(ref)
+	if c == 0 do return
+	n, ok := strconv.parse_int(nth)
+	items := items_of(c)
+	if !ok || n < 1 || n > len(items) {
+		fail("%s has %d checklist items", ref_name(c), len(items))
+		return
+	}
+	db.items[items[n - 1]].done = done
+	touch()
+}
+
+@(private = "file")
+cmd_label :: proc(ref: string, names: []string, on: bool) {
+	c := resolve_card(ref)
+	if c == 0 do return
+	b := board_of(c)
+	for name in names {
+		found: Label_Id
+		for l in labels_of(b) do if strings.equal_fold(label(l).name, name) do found = l
+		if found == 0 {
+			if !on {
+				fail("no label %q on %s", name, untitled(board(b).title))
+				continue
+			}
+			found = new_label(b, name)
+		}
+		if (int(label(found).slot) in card(c).labels) != on do toggle_label(c, found)
+	}
+}
+
+@(private = "file")
+cmd_attach :: proc(ref: string, paths: []string) {
+	c := resolve_card(ref)
+	if c == 0 do return
+	cwd, _ := os.get_working_directory(context.temp_allocator)
+	for p in paths {
+		full := strings.has_prefix(p, "/") ? p : fmt.tprintf("%s/%s", cwd, p)
+		if !os.exists(full) {
+			fail("no file %s", p)
+			continue
+		}
+		attach(c, full)
+	}
+}
+
+@(private = "file")
+cmd_archive :: proc(refs: []string, archive: bool) {
+	for ref in refs {
+		switch v in resolve(ref, {.Board, .List, .Card}) {
+		case Board_Id:
+			if archive do archive_board(v)
+			else do restore({.Board, i32(v), 0})
+		case List_Id:
+			if archive do archive_list(v)
+			else do restore({.List, i32(v), 0})
+		case Card_Id:
+			if archive do archive_card(v)
+			else do restore({.Card, i32(v), 0})
+		}
+	}
+}
+
 @(private = "file")
 cmd_sql :: proc(q: string) {
 	if !db_save() {
@@ -1317,7 +1100,7 @@ cli_serve_frame :: proc() {
 }
 
 // seed replaces the store with a scenario. It refuses the real store
-// unless told --force, since that's your notes.
+// unless told --force, since that's your boards.
 @(private = "file")
 cli_seed :: proc(args: []string) -> int {
 	force := false
@@ -1351,11 +1134,10 @@ cli_seed :: proc(args: []string) -> int {
 	if path != ":memory:" do for suffix in ([]string{"", "-journal", "-wal", "-shm"}) {
 		os.remove(strings.concatenate({path, suffix}, context.temp_allocator))
 	}
-	db.today = current_day()
 	db_open()
 	seed(name)
 	db_save()
-	fmt.printfln("seeded %s with %q: %d notes, %d log lines", path, name, len(db.notes) - 1, len(db.logs))
+	fmt.printfln("seeded %s with %q: %d boards, %d cards", path, name, len(db.boards) - 1, len(db.cards) - 1)
 	return 0
 }
 

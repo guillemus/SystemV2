@@ -1,23 +1,25 @@
 package systemv2
 
 import "core:fmt"
+import "core:os"
+import "core:path/filepath"
 import "core:strings"
 
-// Made-up stores for development, dated from today back. "sample" is a
-// few weeks of someone's notes; the others are states worth seeing: nothing
-// at all, tasks put off for weeks, a store big enough to be slow, and text
+// Made-up stores for development, dated from now back. "sample" is the
+// boards in the designs; "big" is enough cards to be slow; "edge" is text
 // that's awkward to lay out. Production starts empty.
 
-SCENARIOS :: []string{"sample", "empty", "stale", "big", "edge"}
+SCENARIOS :: []string{"sample", "empty", "big", "edge"}
+
+HOUR :: Time(3600)
+DAY :: 24 * HOUR
 
 seed :: proc(scenario: string) -> bool {
-	if len(db.notes) == 0 do append(&db.notes, Note{deleted = true})
+	store_init()
 	switch scenario {
 	case "sample":
 		seed_sample()
 	case "empty":
-	case "stale":
-		seed_stale()
 	case "big":
 		seed_big()
 	case "edge":
@@ -25,253 +27,248 @@ seed :: proc(scenario: string) -> bool {
 	case:
 		return false
 	}
-	db.dirty = true
+	touch()
 	return true
 }
 
 @(private = "file")
-page :: proc(parent: Note_Id, title: string, body := "") -> Note_Id {
-	nid := new_note(.Page, parent, title)
-	note(nid).body = strings.clone(body)
-	return nid
+Seed_Card :: struct {
+	title:    string,
+	labels:   []string,
+	body:     string,
+	items:    []string, // done ones start with "x "
+	comments: int,
+	files:    int,
 }
 
 @(private = "file")
-task :: proc(parent: Note_Id, title: string, created: Day = 0, body := "") -> Note_Id {
-	nid := new_note(.Task, parent, title)
-	n := note(nid)
-	if created != 0 do n.created = created
-	n.updated = n.created
-	if body != "" do n.body = strings.clone(body)
-	return nid
+put_card :: proc(l: List_Id, s: Seed_Card, age: Time) -> Card_Id {
+	c := new_card(l, s.title)
+	n := card(c)
+	n.created = now() - age
+	for e in events_of(c) do db.events[e].at = n.created
+	n.body = strings.clone(s.body)
+	b := list(l).board
+	for name in s.labels {
+		found: Label_Id
+		for lb in labels_of(b) do if label(lb).name == name do found = lb
+		if found == 0 do found = new_label(b, name)
+		n.labels += {int(label(found).slot)}
+	}
+	for t in s.items {
+		it := add_item(c, strings.trim_prefix(t, "x "))
+		db.items[it].done = strings.has_prefix(t, "x ")
+	}
+	for i in 0 ..< s.comments do comment_at(c, fmt.tprintf("Note %d on this.", i + 1), now() - Time(i + 1) * 5 * HOUR)
+	repo := repo_dir()
+	for i in 0 ..< s.files do file_at(c, fmt.tprintf("%s/src/%s", repo, SOURCES[i % len(SOURCES)]), "", now() - Time(i + 2) * HOUR)
+	return c
 }
 
 @(private = "file")
-list :: proc(board: Note_Id, title: string, tint: Tint) -> Note_Id {
-	nid := new_note(.List, board, title)
-	note(nid).tint = tint
-	return nid
-}
+SOURCES := []string{"board.odin", "card.odin", "look.odin", "model.odin", "search.odin", "db.odin"}
 
-// today puts a task on a day's list, at its place among the day's lines.
 @(private = "file")
-today :: proc(nid: Note_Id, since: Day, at: f32) {
-	n := note(nid)
-	n.day = since
-	n.since = since
-	n.today_at = at
+repo_dir :: proc() -> string {
+	cwd, _ := os.get_working_directory(context.temp_allocator)
+	return cwd
 }
 
 @(private = "file")
-done :: proc(nid: Note_Id, on: Day) {
-	n := note(nid)
-	n.done = true
-	n.done_on = on
+comment_at :: proc(c: Card_Id, text: string, at: Time) {
+	append(&db.events, Event{card = c, kind = .Comment, text = strings.clone(text), at = at})
 }
 
 @(private = "file")
-log :: proc(nid: Note_Id, day: Day, text: string, order: f32 = 0) {
-	append(&db.logs, Log{note = nid, day = day, text = strings.clone(text), order = order})
+activity_at :: proc(c: Card_Id, text: string, at: Time) {
+	append(&db.events, Event{card = c, kind = .Activity, text = strings.clone(text), at = at})
+}
+
+@(private = "file")
+file_at :: proc(c: Card_Id, path, name: string, at: Time) -> int {
+	attach(c, path)
+	i := len(db.files) - 1
+	f := &db.files[i]
+	if f.card != c do return 0
+	f.added = at
+	if name != "" {
+		delete(f.name)
+		f.name = strings.clone(name)
+	}
+	return i
+}
+
+@(private = "file")
+lists :: proc(b: Board_Id, names: ..string) -> []List_Id {
+	out := make([]List_Id, len(names), context.temp_allocator)
+	for n, i in names do out[i] = new_list(b, n)
+	return out
 }
 
 @(private = "file")
 seed_sample :: proc() {
-	T := db.today
+	repo := repo_dir()
 
-	// Notes, inside notes.
-	projects := page(0, "Projects", "What I'm building, one note each.")
-	sv2 := page(
-		projects,
-		"SystemV2",
-		"A notes app for me: notes inside notes, a Today list, a board.\nPlan lives on the [[Work]] board. Decisions in [[Data model]].",
+	work := new_board("Work")
+	wl := lists(work, "Next", "Doing", "Waiting", "Done")
+	put_card(
+		wl[0],
+		{
+			title = "Export a day as markdown",
+			labels = {"Feature"},
+			body = "One file a day, in the folder picked.",
+			items = {"Pick the folder", "Write the file", "Open it after"},
+		},
+		6 * DAY,
 	)
-	page(
-		sv2,
-		"Data model",
-		"One notes table. A task is a note with a checkbox, a list is a column of a board.\n- lines on a day are their own table\n- links are just [[titles]] in the text",
-	)
-	page(sv2, "Ideas", "- quick capture from the menu bar\n- export a day as markdown\n- dark and light themes")
-	trip := page(
-		projects,
-		"Bike trip",
-		"Girona to Perpignan over three days. Packing list below, route in [[Route]].\n- tent\n- two spare tubes\n- rain jacket",
-	)
-	page(trip, "Route", "Day 1: Girona, Olot. Day 2: Camprodon. Day 3: over the col to Perpignan.")
-	reading := page(0, "Reading notes")
-	page(
-		reading,
-		"A Philosophy of Software Design",
-		"Deep modules: a simple interface over a lot of work.\nComplexity is what makes a system hard to change.",
-	)
-	page(reading, "Shape Up", "Fixed time, variable scope. Appetite before estimate.")
-	recipes := page(0, "Recipes")
-	page(recipes, "Pasta al limone", "- 200g spaghetti\n- one lemon, zest and juice\n- butter, parmesan, black pepper")
-	page(recipes, "Overnight oats", "Oats, milk, yogurt, a spoon of honey. Leave it in the fridge.")
-	page(0, "Scratch", "Things to sort later.")
+	put_card(wl[0], {title = "Quick capture window", labels = {"Feature", "Design"}, comments = 2}, 9 * DAY)
+	put_card(wl[0], {title = "Light theme", labels = {"Design"}, files = 4}, 12 * DAY)
 
-	// Boards.
-	work := new_note(.Board, 0, "Work")
-	next := list(work, "Next", .Violet)
-	doing := list(work, "Doing", .Amber)
-	waiting := list(work, "Waiting", .Sky)
-	shipped := list(work, "Done", .Green)
-
-	scroll := task(
-		doing,
-		"Scrollbars everywhere",
-		T - 3,
-		"Board, pages and Today. Shift and the wheel scroll the board sideways.",
+	sb := put_card(
+		wl[1],
+		{
+			title = "Scrollbars everywhere",
+			labels = {"Bug", "Scrolling"},
+			body = "Every scrolling surface gets the same thin bar: the board sideways, lists, the card modal and search results. It shows while scrolling and on hover, then fades.\nShift and the wheel scroll the board sideways.",
+			items = {"x Horizontal bar on the board", "Vertical bar in lists and the card modal"},
+		},
+		25 * DAY,
 	)
-	task(scroll, "vertical bar on pages")
-	hbar := task(scroll, "horizontal bar on the board")
-	done(hbar, T - 1)
-	menu := task(doing, "Right-click menu", T - 2)
-	task(next, "Export a day as markdown", T - 6)
-	task(next, "Quick capture window", T - 9)
-	task(next, "Light theme", T - 12)
-	invoice := task(waiting, "Invoice for October", T - 4, "Sent on the 10th, waiting on their accounts team.")
-	task(waiting, "Feedback on the onboarding copy", T - 2)
-	for t, i in ([]string{"Board drag and drop", "Search palette", "Backlinks rail"}) {
-		s := task(shipped, t, T - 20 + Day(i))
-		done(s, T - 8 + Day(i))
+	for e in events_of(sb) do db.events[e].text = strings.clone("Added to Next")
+	activity_at(sb, "Moved from Next to Doing", now() - 3 * DAY)
+	comment_at(sb, "Shift and the wheel went left instead of right. Fixed.", now() - DAY - 2 * HOUR)
+	comment_at(sb, "Board one is done. Lists next, then the modal.", now() - 2 * HOUR)
+	comment_at(sb, "Checked on a trackpad too.", now() - 3 * HOUR)
+	file_at(sb, fmt.tprintf("%s/assets/icon.png", repo), "board-scrollbar.png", now() - 2 * HOUR)
+	file_at(sb, fmt.tprintf("%s/src/look.odin", repo), "scrollbar.odin", now() - 2 * HOUR)
+	file_at(sb, fmt.tprintf("%s/assets", repo), "screens", now() - 2 * HOUR)
+	put_card(wl[1], {title = "Right-click menu on cards", labels = {"Feature"}, body = "Labels and archive."}, 2 * DAY)
+
+	put_card(wl[2], {title = "Invoice for October", labels = {"Admin"}, files = 1}, 4 * DAY)
+	put_card(wl[2], {title = "Feedback on the onboarding copy", labels = {"Design"}, comments = 5}, 2 * DAY)
+
+	mark := put_card(wl[3], {title = "App icon mark", labels = {"Design"}, comments = 4, files = 5}, 20 * DAY)
+	if cov := file_at(mark, fmt.tprintf("%s/assets/icon.png", repo), "icon.png", now() - 5 * DAY); cov > 0 do card(mark).cover = i32(cov)
+	put_card(
+		wl[3],
+		{
+			title = "Undo and redo history",
+			labels = {"Feature"},
+			items = {"x Every change", "x Typing as one step", "x Redo", "x After a move"},
+		},
+		30 * DAY,
+	)
+	old := put_card(wl[3], {title = "Old landing page"}, 60 * DAY)
+	card(old).archived = now() - 4 * DAY
+
+	reading := new_board("Reading")
+	rl := lists(reading, "To read", "Reading", "Done")
+	for t in ([]string{"Scroll physics on the web", "The Pragmatic Programmer", "Designing Data-Intensive Apps"}) do put_card(rl[0], {title = t}, 20 * DAY)
+	put_card(rl[1], {title = "Odin by example", labels = {"Language"}}, 10 * DAY)
+	for t in ([]string{"Crafting Interpreters", "A Philosophy of Software Design"}) do put_card(rl[2], {title = t}, 40 * DAY)
+
+	home := new_board("Home")
+	hl := lists(home, "Next", "Recipes", "Done")
+	put_card(hl[0], {title = "Fix the bathroom tap", labels = {"Repair"}}, 5 * DAY)
+	put_card(hl[0], {title = "Book the boiler check"}, 3 * DAY)
+	oats := put_card(hl[0], {title = "Try the new oat recipe"}, 8 * DAY)
+	card(oats).archived = now() - 6 * DAY
+	put_card(
+		hl[1],
+		{
+			title = "Pasta al limone",
+			labels = {"Recipe"},
+			body = "200g spaghetti, one lemon, butter, parmesan, black pepper.",
+		},
+		15 * DAY,
+	)
+	put_card(hl[1], {title = "Oat cookies", labels = {"Recipe"}}, 15 * DAY)
+	put_card(hl[2], {title = "Hang the shelves"}, 30 * DAY)
+
+	errands := new_board("Errands")
+	el := lists(errands, "Today", "This week", "Done")
+	put_card(el[0], {title = "Post office"}, DAY)
+	put_card(el[0], {title = "Pharmacy"}, DAY)
+	put_card(el[1], {title = "Renew ID", labels = {"Admin"}}, 4 * DAY)
+	put_card(el[1], {title = "Return the lamp"}, 4 * DAY)
+	put_card(el[2], {title = "Groceries"}, 2 * DAY)
+	pass := put_card(el[2], {title = "Renew passport"}, 50 * DAY)
+	card(pass).archived = now() - 2 * DAY
+
+	trip := new_board("Bike trip")
+	tl := lists(trip, "Gear", "Route", "Bookings", "Done")
+	put_card(tl[0], {title = "Rain jacket"}, 7 * DAY)
+	put_card(tl[0], {title = "Spare tube", labels = {"Buy"}}, 7 * DAY)
+	put_card(tl[1], {title = "Day 1 · Girona → Olot", labels = {"Route"}}, 7 * DAY)
+	put_card(tl[2], {title = "Hostel in Olot", labels = {"Booked"}}, 7 * DAY)
+	put_card(tl[3], {title = "Service the bike"}, 9 * DAY)
+
+	last := new_board("Bike trip 2025")
+	put_card(new_list(last, "Done"), {title = "Pyrenees loop"}, 300 * DAY)
+	board(last).archived = now() - 3 * DAY
+
+	// Label colours as in the designs.
+	tint :: proc(b: Board_Id, name: string, t: Tint) {
+		for l in labels_of(b) do if label(l).name == name do label(l).tint = t
 	}
+	tint(work, "Feature", .Sky)
+	tint(work, "Design", .Gray)
+	tint(work, "Bug", .Red)
+	tint(work, "Admin", .Amber)
+	tint(work, "Scrolling", .Sky)
+	tint(reading, "Language", .Sky)
+	tint(home, "Repair", .Amber)
+	tint(home, "Recipe", .Green)
+	tint(errands, "Admin", .Amber)
+	tint(trip, "Buy", .Pink)
+	tint(trip, "Route", .Sky)
+	tint(trip, "Booked", .Amber)
 
-	read := new_note(.Board, 0, "Reading")
-	to_read := list(read, "To read", .Sky)
-	reading_now := list(read, "Reading", .Amber)
-	finished := list(read, "Read", .Green)
-	for t in ([]string{"The Mythical Man-Month", "Working in Public", "Data-Oriented Design"}) do task(to_read, t, T - 20)
-	apsd := task(reading_now, "A Philosophy of Software Design", T - 10)
-	for t in ([]string{"Shape Up", "The Pragmatic Programmer"}) do done(task(finished, t, T - 40), T - 14)
-
-	home := new_note(.Board, 0, "Home")
-	errands := list(home, "Errands", .Gray)
-	repairs := list(home, "Repairs", .Red)
-	bank := task(errands, "Call the bank about the card", T - 1)
-	task(errands, "Renew passport", T - 15)
-	task(repairs, "Fix the bike's back brake", T - 5)
-	task(repairs, "Kitchen tap drips", T - 25)
-
-	// Today: lines and tasks in the order they were written.
-	log(0, T, "Slow morning. Coffee, then straight into the board code.", 1)
-	today(scroll, T - 2, 2)
-	today(menu, T - 1, 3)
-	log(0, T, "Shift and the wheel should go right, not left. Fixed.", 4)
-	today(bank, T, 5)
-	water := task(0, "Water the plants", T)
-	today(water, T, 6)
-	done(water, T)
-	log(0, T, "Read a chapter of [[A Philosophy of Software Design]] at lunch.", 7)
-	today(apsd, T - 3, 8)
-	log(scroll, T, "the board one is done, pages next")
-	log(menu, T, "rename and delete work from the sidebar now")
-
-	// History.
-	log(0, T - 1, "Rainy. Stayed in and worked on [[SystemV2]].", 1)
-	today(invoice, T - 1, 2)
-	log(invoice, T - 1, "sent a reminder")
-	groceries := task(0, "Groceries", T - 1)
-	today(groceries, T - 1, 3)
-	done(groceries, T - 1)
-	log(0, T - 1, "Made [[Pasta al limone]]. Too much lemon.", 4)
-	log(0, T - 2, "Planned the [[Bike trip]] route.", 1)
-	gym := task(0, "Gym", T - 2)
-	today(gym, T - 2, 2)
-	done(gym, T - 2)
-	log(0, T - 4, "Long call about the onboarding copy, waiting on their notes.", 1)
-	for t, i in ([]string{"Board drag and drop", "Pay rent"}) {
-		x := task(0, t, T - 8)
-		today(x, T - 8, f32(i + 1))
-		done(x, T - 8)
-	}
-	log(0, T - 8, "Good day. Drag and drop finally feels right.", 3)
+	card(sb).opened = now() - HOUR
+	_ = filepath.base
 }
 
-// Tasks put off for days, weeks and months, and old done work.
-@(private = "file")
-seed_stale :: proc() {
-	T := db.today
-	b := new_note(.Board, 0, "Backlog")
-	l := list(b, "Work", .Violet)
-	ages := []int{1, 2, 4, 6, 7, 13, 30, 95}
-	for a, i in ages {
-		t := task(l, fmt.tprintf("put off for %d days", a), T - Day(a) - 3)
-		today(t, T - Day(a), f32(i + 1))
-	}
-	loose := task(0, "loose task from last month", T - 31)
-	today(loose, T - 31, 20)
-	for d in 1 ..= 60 {
-		if d % 3 != 0 do continue
-		t := task(l, fmt.tprintf("finished %d days ago", d), T - Day(d) - 1)
-		today(t, T - Day(d), 1)
-		done(t, T - Day(d))
-		log(t, T - Day(d), "done, finally")
-	}
-}
-
-// Thousands of notes, for timing and for scrolling far.
+// Thousands of cards, for timing and for scrolling far.
 @(private = "file")
 seed_big :: proc() {
-	T := db.today
-	for bi in 0 ..< 4 {
-		b := new_note(.Board, 0, fmt.tprintf("Board %d", bi + 1))
+	for bi in 0 ..< 6 {
+		b := new_board(fmt.tprintf("Board %d", bi + 1))
 		for li in 0 ..< 8 {
-			l := list(b, fmt.tprintf("List %d.%d", bi + 1, li + 1), Tint(li % 6))
-			for ti in 0 ..< 150 {
-				t := task(
+			l := new_list(b, fmt.tprintf("List %d.%d", bi + 1, li + 1))
+			for ti in 0 ..< 120 {
+				put_card(
 					l,
-					fmt.tprintf("task %d.%d.%d with a title of ordinary length", bi + 1, li + 1, ti + 1),
-					T - Day(ti % 90),
+					{
+						title = fmt.tprintf("card %d.%d.%d with a title of ordinary length", bi + 1, li + 1, ti + 1),
+						labels = ti % 3 == 0 ? {"Feature"} : nil,
+						items = ti % 5 == 0 ? {"x one", "two"} : nil,
+					},
+					Time(ti) * HOUR,
 				)
-				if ti % 7 == 0 do done(t, T - Day(ti % 30))
-				if ti < 2 && li < 3 do today(t, T - Day(ti), f32(bi * 100 + li * 10 + ti))
 			}
 		}
 	}
-	for a in 0 ..< 10 {
-		pa := page(0, fmt.tprintf("area %d", a + 1))
-		for p in 0 ..< 10 {
-			pp := page(
-				pa,
-				fmt.tprintf("topic %d.%d", a + 1, p + 1),
-				"a few lines\n- with a list\n- and [[area 1]] linked",
-			)
-			for q in 0 ..< 10 do page(pp, fmt.tprintf("note %d.%d.%d", a + 1, p + 1, q + 1), "short")
-		}
-	}
-	for d in 0 ..< 365 do for k in 0 ..< 6 do log(0, T - Day(d), fmt.tprintf("a line written on day -%d, number %d", d, k + 1), f32(k))
 }
 
 // Text and shapes that are awkward to lay out.
 @(private = "file")
 seed_edge :: proc() {
-	T := db.today
-	b := new_note(.Board, 0, "A board whose name goes on and on well past where the sidebar ends")
-	l := list(b, "A list with a very long name that won't fit its column", .Red)
-	list(b, "", .Gray)
-	new_note(.Board, 0, "Board with no lists")
-	long := task(
+	b := new_board("A board whose name goes on and on well past where its tile ends")
+	l := new_list(b, "A list with a very long name that won't fit its header")
+	new_list(b, "")
+	new_board("")
+	put_card(
 		l,
-		"A task whose title is long enough to wrap over three lines on a card, and then keeps going a little more just to be sure",
-		T,
+		{
+			title = "A card whose title is long enough to wrap over three lines, and then keeps going a little more just to be sure",
+			labels = {"A long label name", "Bug", "Feature", "Design", "Admin"},
+		},
+		DAY,
 	)
-	today(long, T, 1)
-	task(l, "", T)
-	task(l, "émojis 🎉 and accents: ñandú, Größe, 日本語のテキスト", T)
-	many := task(l, "forty subtasks", T)
-	for i in 0 ..< 40 do task(many, fmt.tprintf("step %d", i + 1))
-	today(many, T, 2)
-	deep := Note_Id(0)
-	for i in 0 ..< 12 do deep = page(deep, fmt.tprintf("level %d", i + 1))
-	body := strings.builder_make(context.temp_allocator)
-	for i in 0 ..< 200 do fmt.sbprintf(&body, "paragraph %d. **bold**, *italic*, `code`, a [[level 1]] link and a [[missing note]] link.\n", i + 1)
-	page(0, "a very long page", strings.to_string(body))
-	page(0, "")
-	log(0, T, strings.repeat("a line with no spaces at all ", 1, context.temp_allocator), 3)
-	log(
-		0,
-		T,
-		"averyveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryverylongwordthatcannotwrap",
-		4,
-	)
+	put_card(l, {title = ""}, DAY)
+	put_card(l, {title = "émojis 🎉 and accents: ñandú, Größe, 日本語のテキスト"}, DAY)
+	many := make([dynamic]string, context.temp_allocator)
+	for i in 0 ..< 40 do append(&many, fmt.tprintf("step %d", i + 1))
+	put_card(l, {title = "forty items", items = many[:]}, DAY)
+	put_card(l, {title = "averyveryveryveryveryveryveryveryveryveryverylongwordthatcannotwrap"}, DAY)
 }
