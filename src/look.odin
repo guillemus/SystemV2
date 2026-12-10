@@ -459,7 +459,8 @@ top_bar :: proc(title := "") {
 		},
 	) {
 		// Equal room on both sides keeps search in the middle of the window.
-		side := max((ui.size.x - 2 * INSET - SEARCH_W) / 2 - INSET, 0)
+		search := min(ui.size.x * 0.34, SEARCH_MAX)
+		side := max((ui.size.x - 2 * INSET - search) / 2 - INSET, 0)
 		left := dui.Box {
 			width   = dui.fixed(side),
 			padding = {leading, 0, 0, 0},
@@ -468,12 +469,12 @@ top_bar :: proc(title := "") {
 			clip    = true,
 		}
 		if dui.row(ui, left) do crumbs(title, home)
-		search_pill()
+		search_pill(search)
 		dui.spacer(ui)
 	}
 }
 
-SEARCH_W :: 220
+SEARCH_MAX :: 560
 
 @(private = "file")
 crumbs :: proc(title: string, home: bool) {
@@ -503,12 +504,12 @@ crumbs :: proc(title: string, home: bool) {
 	}
 }
 
-search_pill :: proc() {
+search_pill :: proc(w: f32) {
 	if dui.row(
 		ui,
 		{
-			width = dui.fixed(SEARCH_W),
-			height = dui.fixed(30),
+			width = dui.fixed(w),
+			height = dui.fixed(36),
 			padding = {RELATED, 0, TIGHT, 0},
 			gap = TIGHT,
 			align = .Center,
@@ -523,8 +524,8 @@ search_pill :: proc() {
 			label = "Search",
 		},
 	) {
-		icon(.Search, 14, MUTED)
-		txt("Search", 13, MUTED, width = dui.grow())
+		icon(.Search, 15, MUTED)
+		txt("Search", 14, MUTED, width = dui.grow())
 		key_hint("⌘K")
 	}
 	if dui.interact(ui, ui.last_id).clicked do open_search()
