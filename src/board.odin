@@ -128,6 +128,10 @@ Gap :: struct {
 @(private = "file")
 gap_at: Gap
 
+// Acted on once its list is drawn, so the composer never moves halfway through one.
+@(private = "file")
+gap_clicked: Gap
+
 // It waits a moment, so crossing the list does not flash lines.
 @(private = "file")
 gap_timing :: proc(on: bool) -> dui.Timing {
@@ -148,11 +152,12 @@ card_gap :: proc(l: List_Id, index: int, key: u64, offer: bool) {
 		gap := dui.here(ui)
 		if offer && gap.hovered do gap_at = {l, index, gap.id}
 		on := offer && (gap.hovered || gap_at.id == gap.id && dui.interact(ui, plus_id).hovered)
-		if dui.presence(ui, on, {timing = gap_timing(on), width = dui.grow(), height = dui.fixed(1)}) {
+		// Keyed by the composer opening: that moves the gap away, and its line must not follow.
+		if dui.presence(ui, on, {timing = gap_timing(on), key = u64(app.card_opened), width = dui.grow(), height = dui.fixed(1)}) {
 			dui.leaf(ui, {width = dui.grow(), height = dui.fixed(1), border = MUTED, border_width = 1, border_style = .Dashed})
 		}
 	}
-	if offer && dui.interact(ui, ui.last_id).clicked do start_card(l, index)
+	if offer && dui.interact(ui, ui.last_id).clicked do gap_clicked = {l, index, ui.last_id}
 }
 
 // gap_button is the plus over the hovered gap. It is drawn after the cards, so it lies on top
@@ -167,6 +172,7 @@ gap_button :: proc(l: List_Id, offer: bool) {
 		on,
 		{
 			timing = gap_timing(on),
+			key = u64(app.card_opened),
 			position = .Absolute,
 			anchor = {0.5, 0},
 			pivot = {0.5, 0.5},
@@ -409,6 +415,10 @@ list_column :: proc(l: List_Id, max_h: f32) {
 			show_selected(on)
 		}
 		gap_button(l, !dragging)
+		if gap_clicked.list == l {
+			start_card(l, gap_clicked.index)
+			gap_clicked = {}
+		}
 	}
 	list_ids[l] = ui.last_id
 	show_selected(sel)
