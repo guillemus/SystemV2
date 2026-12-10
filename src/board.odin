@@ -51,6 +51,7 @@ board_screen :: proc() {
 				if dui.reorder_item(ui, i, {width = dui.fixed(LIST_W), key = u64(l), transition = slide}) {
 					list_column(l, max_h)
 				}
+				list_items[l] = ui.last_id
 			}
 			if at == len(lists) && list_composer() do submit = true
 		}
@@ -104,6 +105,10 @@ card_ids: map[Card_Id]Id
 
 @(private = "file")
 list_ids: map[List_Id]Id
+
+// Each list's draggable item, which is what the pointer hits on a list's header.
+@(private = "file")
+list_items: map[List_Id]Id
 
 // Where the dragged card lands if let go now.
 @(private = "file")
@@ -302,6 +307,21 @@ list_column :: proc(l: List_Id, max_h: f32) {
 }
 
 @(private = "file")
+rename_list :: proc(l: List_Id) {
+	app.list_rename = l
+	focus_field(id("list-name", int(l)), all = true)
+}
+
+// The title box isn't hit-tested, so its list is asked whether anything covers it.
+@(private = "file")
+double_clicked_title :: proc(l: List_Id, title: Id) -> bool {
+	if !ui.pointer.pressed[.Left] || ui.pointer.clicks != 2 do return false
+	if !dui.interact(ui, list_items[l]).hovered do return false
+	r, p := dui.interact(ui, title).rect, dui.pointer_pos(ui)
+	return p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h
+}
+
+@(private = "file")
 list_head :: proc(l: List_Id) {
 	n := list(l)
 	fid := id("list-name", int(l))
@@ -324,15 +344,16 @@ list_head :: proc(l: List_Id) {
 				blur_field()
 			}
 		} else {
-			txt(untitled(n.title), 13.5, FG, .Semibold, width = dui.grow())
+			if dui.box(ui, {width = dui.grow(), height = dui.grow(), justify = .Center, key = u64(l)}) {
+				txt(untitled(n.title), 13.5, FG, .Semibold, width = dui.grow())
+			}
+			// Not clickable, which would stop the list dragging by its title.
+			if double_clicked_title(l, ui.last_id) do rename_list(l)
 		}
 		more := icon_button(.Dots, 26, "List menu")
 		if dui.menu(ui, more, {align = .Start}) {
 			if dui.menu_item(ui, "Add a card") do start_card(l)
-			if dui.menu_item(ui, "Rename list") {
-				app.list_rename = l
-				focus_field(fid, all = true)
-			}
+			if dui.menu_item(ui, "Rename list") do rename_list(l)
 			dui.menu_separator(ui)
 			if dui.menu_item(ui, "Archive list") do archive_list(l)
 		}
