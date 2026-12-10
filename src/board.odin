@@ -10,13 +10,16 @@ import "libs:dui"
 LIST_W :: 280
 LIST_GAP :: 12
 
+// What a dragged card or list leans by, in radians: about 4°, as Trello does.
+TILT :: 0.07
+
 board_screen :: proc() {
 	b := app.board
 	if board(b).deleted || board(b).archived != 0 {
 		go_boards()
 		return
 	}
-	top_bar(board(b).title)
+	top_bar(untitled(board(b).title))
 	if d, _, ok := dui.drag_missed(ui, Card_Drag); ok && drop_at.list != 0 {
 		move_card(d.card, drop_at.list, drop_at.index)
 	}
@@ -37,9 +40,12 @@ board_screen :: proc() {
 		horizontal = true,
 	) {
 		res: dui.Reorder
+		held, holding := dui.dragging(ui, dui.Reorder_Drag)
 		if dui.reorder(ui, &res, {dir = .Row, gap = LIST_GAP, align = .Start}, {threshold = 6, free = true}) {
 			for l, i in lists {
-				if dui.reorder_item(ui, i, {width = dui.fixed(LIST_W), key = u64(l), transition = SLIDE}) do list_column(l, max_h)
+				if dui.reorder_item(ui, i, {width = dui.fixed(LIST_W), key = u64(l), transition = SLIDE}) {
+					list_column(l, max_h, holding && held.index == i)
+				}
 			}
 		}
 		if res.moved && res.from >= 0 && res.from < len(lists) do move_list(lists[res.from], res.to)
@@ -105,9 +111,9 @@ card_tile :: proc(c: Card_Id) -> Id {
 }
 
 // SLIDE moves cards and lists to their new place instead of jumping there,
-// and keeps the usual color fades.
+// and eases their tilt and the usual colors.
 SLIDE :: dui.Transition {
-	properties = {.Position, .Colors, .Shadow, .Shape},
+	properties = {.Position, .Colors, .Shadow, .Shape, .Transform},
 	position = {duration = 0.09},
 }
 
@@ -144,7 +150,11 @@ card_ghost :: proc() {
 	if !dragging do return
 	preview := dui.Drag_Preview {
 		box = {radius = 8, fill = CARD_HOVER, border = INPUT, border_width = 1, clip = true},
-		lift = {shadow = {color = {0, 0, 0, 160}, offset = {0, 12}, blur = 28}, translate = {0, -3}},
+		lift = {
+			shadow = {color = {0, 0, 0, 160}, offset = {0, 12}, blur = 28},
+			translate = {0, -3},
+			transform = {rotate = TILT},
+		},
 	}
 	if dui.drag_preview(ui, preview) do card_face(drag.card)
 }
@@ -152,7 +162,7 @@ card_ghost :: proc() {
 // Lists.
 
 @(private = "file")
-list_column :: proc(l: List_Id, max_h: f32) {
+list_column :: proc(l: List_Id, max_h: f32, lifted: bool) {
 	cards := cards_of(l)
 	drag, dragging := dui.dragging(ui, Card_Drag)
 
@@ -178,18 +188,22 @@ list_column :: proc(l: List_Id, max_h: f32) {
 	}
 
 	if dui.column(
-		ui,
-		{
-			width = dui.grow(),
-			height = dui.fit(0, max_h),
-			padding = dui.all(8),
-			gap = 8,
-			radius = 12,
-			fill = MUTED_BG,
-			border = target >= 0 ? RING : BORDER,
-			border_width = target >= 0 ? 1.5 : 1,
-			clip = true,
-		},
+	ui,
+	{
+		width        = dui.grow(),
+		height       = dui.fit(0, max_h),
+		padding      = dui.all(8),
+		gap          = 8,
+		radius       = 12,
+		fill         = MUTED_BG,
+		border       = target >= 0 ? RING : BORDER,
+		border_width = target >= 0 ? 1.5 : 1,
+		clip         = true,
+		// On the column rather than the reorder item: dui loses a drag
+		// source's own transform when it lifts it to the pointer.
+		transform    = lifted ? {rotate = TILT} : {},
+		transition   = SLIDE,
+	},
 	) {
 		list_head(l)
 		if dui.scroll(ui, {width = dui.grow(), height = dui.fit(0, max_h - 100), gap = 8, key = u64(l)}) {
@@ -306,7 +320,7 @@ add_list :: proc(b: Board_Id) {
 				label = "Add a list",
 			},
 		) {
-			c := dui.here(ui).hovered ? FG : MUTED
+			c := hover_c(dui.here(ui).hovered)
 			icon(.Plus, 14, c)
 			txt("Add a list", 13.5, c)
 		}

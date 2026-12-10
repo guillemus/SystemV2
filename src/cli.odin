@@ -709,7 +709,7 @@ cmd_add :: proc(rest: []string) {
 	}
 	text :: proc(rest: []string) -> string {return strings.join(rest, " ", context.temp_allocator)}
 	done :: proc(r: string) {
-		if cli.json do line(`{"ref":"%s"}`, r)
+		if cli.json do line(`{{"ref":"%s"}}`, r)
 		else do line("%s", r)
 	}
 	switch rest[0] {

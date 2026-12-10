@@ -167,7 +167,7 @@ sheet_labels :: proc(c: Card_Id) {
 				label = "Labels",
 			},
 		) {
-			icon(.Plus, 13, dui.here(ui).hovered ? FG : MUTED)
+			icon(.Plus, 13, hover_c(dui.here(ui).hovered))
 		}
 		res := dui.interact(ui, ui.last_id)
 		if res.clicked {
@@ -205,7 +205,7 @@ sheet_description :: proc(c: Card_Id) {
 				},
 			) {
 				if n.body == "" {
-					txt("Add a description", 14, dui.here(ui).hovered ? FG : MUTED, lh = 1.55)
+					txt("Add a description", 14, hover_c(dui.here(ui).hovered), lh = 1.55)
 				} else {
 					for para in strings.split(n.body, "\n", context.temp_allocator) {
 						if para == "" do continue

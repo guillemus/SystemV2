@@ -269,6 +269,11 @@ icon_svg :: proc(ic: Icon, stroke_w: f32 = 1.8) -> string {
 	return s
 }
 
+// A color that brightens on hover and eases there like box colors do.
+hover_c :: proc(on: bool, base := MUTED, loc := #caller_location) -> Color {
+	return dui.tween(ui, on ? FG : base, loc = loc)
+}
+
 icon :: proc(ic: Icon, size: f32, color: Color, stroke_w: f32 = 1.8, key: u64 = 0, loc := #caller_location) {
 	dui.svg(
 		ui,
@@ -316,7 +321,7 @@ icon_button :: proc(
 		},
 		loc,
 	) {
-		icon(ic, size, dui.here(ui).hovered ? FG : color)
+		icon(ic, size, hover_c(dui.here(ui).hovered, color))
 	}
 	return dui.interact(ui, ui.last_id)
 }
@@ -420,7 +425,7 @@ add_row :: proc(label: string, height: f32 = 32, key: u64 = 0, loc := #caller_lo
 		},
 		loc,
 	) {
-		c := dui.here(ui).hovered ? FG : MUTED
+		c := hover_c(dui.here(ui).hovered)
 		icon(.Plus, 14, c)
 		txt(label, 13, c)
 	}
@@ -437,7 +442,8 @@ section_label :: proc(label: string) {
 // pill at its end.
 TOP :: 52
 
-top_bar :: proc(title: string, home := false) {
+top_bar :: proc(title := "") {
+	home := title == ""
 	dui.window_drag_area(ui, {0, 0, ui.size.x, TOP})
 	leading, _ := dui.titlebar_inset(ui)
 	if dui.row(
@@ -445,8 +451,8 @@ top_bar :: proc(title: string, home := false) {
 		{
 			width = dui.grow(),
 			height = dui.fixed(TOP),
-			padding = {leading > 0 ? leading + 16 : 20, 0, 20, 0},
-			gap = 10,
+			padding = {20, 0, 20, 0},
+			gap = 16,
 			align = .Center,
 			fill = BG,
 			border = BORDER,
@@ -454,32 +460,48 @@ top_bar :: proc(title: string, home := false) {
 			border_sides = {0, 0, 0, 1},
 		},
 	) {
-		logo(26)
-		if home {
-			txt(title, 15, FG, .Semibold)
-		} else {
-			if dui.box(
-				ui,
-				{
-					height = dui.fixed(28),
-					padding = {6, 0, 6, 0},
-					justify = .Center,
-					radius = 6,
-					hover = {fill = SECONDARY},
-					clickable = true,
-					cursor = .Pointer,
-					role = .Link,
-					label = "Boards",
-				},
-			) {
-				txt("Boards", 15, dui.here(ui).hovered ? FG : MUTED, .Medium)
-			}
-			if dui.interact(ui, ui.last_id).clicked do go_boards()
-			txt("/", 15, INPUT)
-			txt(untitled(title), 15, FG, .Semibold, width = dui.fit(0, 600))
+		// Equal room on both sides keeps search in the middle of the window.
+		side := max((ui.size.x - 40 - SEARCH_W) / 2 - 16, 0)
+		left := dui.Box {
+			width   = dui.fixed(side),
+			padding = {leading > 0 ? leading - 4 : 0, 0, 0, 0},
+			gap     = 6,
+			align   = .Center,
+			clip    = true,
 		}
-		dui.spacer(ui)
+		if dui.row(ui, left) do crumbs(title, home)
 		search_pill()
+		dui.spacer(ui)
+	}
+}
+
+SEARCH_W :: 220
+
+@(private = "file")
+crumbs :: proc(title: string, home: bool) {
+	logo(26)
+	// The same box on every screen, so "Boards" doesn't move when it
+	// stops being a link.
+	if dui.box(
+		ui,
+		{
+			height = dui.fixed(30),
+			padding = {10, 0, 10, 0},
+			justify = .Center,
+			radius = 8,
+			hover = home ? {} : {fill = SECONDARY},
+			clickable = !home,
+			cursor = home ? .Default : .Pointer,
+			role = home ? .None : .Link,
+			label = "Boards",
+		},
+	) {
+		txt("Boards", 15, hover_c(home || dui.here(ui).hovered), .Semibold)
+	}
+	if !home {
+		if dui.interact(ui, ui.last_id).clicked do go_boards()
+		txt("/", 15, INPUT)
+		txt(untitled(title), 15, FG, .Semibold, width = dui.fit(0, 600))
 	}
 }
 
@@ -487,7 +509,7 @@ search_pill :: proc() {
 	if dui.row(
 		ui,
 		{
-			width = dui.fixed(220),
+			width = dui.fixed(SEARCH_W),
 			height = dui.fixed(30),
 			padding = {10, 0, 6, 0},
 			gap = 8,

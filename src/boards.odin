@@ -9,21 +9,30 @@ TILE_W :: 360
 TILE_GAP :: 20
 PREVIEW_H :: 140
 TILE_NAME_H :: 44
+TILE_H :: PREVIEW_H + TILE_NAME_H
 
 boards_screen :: proc() {
-	top_bar("Boards", home = true)
+	top_bar()
 	if dui.scroll(ui, {width = dui.grow(), height = dui.grow(), align = .Center, padding = {20, 40, 20, 60}}) {
 		if dui.column(ui, {width = dui.fixed(TILE_W * 3 + TILE_GAP * 2), gap = TILE_GAP}) {
 			bs := boards_live()
 			res: dui.Reorder
+			rows := f32(len(bs) / 3 + 1)
 			if dui.reorder(
 				ui,
 				&res,
-				{dir = .Row, width = dui.grow(), wrap = true, gap = TILE_GAP, row_gap = TILE_GAP},
+				{
+					dir = .Row,
+					width = dui.grow(),
+					height = dui.fixed(rows * TILE_H + (rows - 1) * TILE_GAP),
+					wrap = true,
+					gap = TILE_GAP,
+					row_gap = TILE_GAP,
+				},
 				{threshold = 6},
 			) {
 				for b, i in bs do board_tile(b, i)
-				new_board_tile()
+				new_board_tile(len(bs))
 			}
 			if res.moved && res.from >= 0 && res.from < len(bs) do move_board(bs[res.from], res.to)
 
@@ -39,7 +48,7 @@ boards_screen :: proc() {
 					label = "Archived",
 				},
 			) {
-				c := dui.here(ui).hovered ? FG : MUTED
+				c := hover_c(dui.here(ui).hovered)
 				icon(.Archive, 14, c)
 				txt("Archived", 13.5, c)
 			}
@@ -66,6 +75,7 @@ board_tile :: proc(b: Board_Id, index: int) {
 			fill = CARD,
 			border = open ? INPUT : BORDER,
 			border_width = 1,
+			border_above = true,
 			hover = {border = INPUT},
 			clip = true,
 			clickable = !renaming,
@@ -109,7 +119,7 @@ board_tile :: proc(b: Board_Id, index: int) {
 				},
 			) {
 				txt(untitled(n.title), 14, n.title == "" ? MUTED : FG, .Medium, width = dui.grow())
-				if hovered || open {
+				if dui.presence(ui, hovered || open) {
 					more := icon_button(.Dots, 24, "Board menu", fill = ACCENT)
 					if more.clicked do dui.open_menu(ui, mid, more.id)
 				}
@@ -162,13 +172,17 @@ end_naming :: proc(b: Board_Id) {
 	blur_field()
 }
 
+// Placed by hand in the slot after the last board: as a flowing child, dui
+// would relink a tile dragged to the end after it and flicker between slots.
 @(private = "file")
-new_board_tile :: proc() {
+new_board_tile :: proc(slot: int) {
 	if dui.row(
 		ui,
 		{
+			position = .Absolute,
+			offset = {f32(slot % 3) * (TILE_W + TILE_GAP), f32(slot / 3) * (TILE_H + TILE_GAP)},
 			width = dui.fixed(TILE_W),
-			height = dui.fixed(PREVIEW_H + TILE_NAME_H + 3),
+			height = dui.fixed(TILE_H),
 			gap = 8,
 			align = .Center,
 			justify = .Center,
@@ -183,7 +197,7 @@ new_board_tile :: proc() {
 			label = "New board",
 		},
 	) {
-		c := dui.here(ui).hovered ? FG : MUTED
+		c := hover_c(dui.here(ui).hovered)
 		icon(.Plus, 16, c)
 		txt("New board", 15, c)
 	}
