@@ -48,7 +48,11 @@ steps_drop :: proc(list: ^[dynamic]Step) {
 // typing off it never joins the step before.
 history_commit :: proc(typing := true) {
 	top := log_mark()
-	if top <= hist.mark do return
+	if top <= hist.mark {
+		// Navigating alone logs nothing, and undoing the next change comes back here.
+		hist.at = place()
+		return
+	}
 	fid := typing ? editing_id() : 0
 	n := len(hist.undo)
 	if fid != 0 && n > 0 && hist.undo[n - 1].fid == fid && len(hist.redo) == 0 {
