@@ -1,5 +1,7 @@
 package systemv2
 
+import "app:db"
+import "core:log"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -11,11 +13,7 @@ import "libs:dui"
 
 ui: ^dui.UI
 
-Screen :: enum u8 {
-	Boards,
-	Board,
-	Archived,
-}
+Screen :: db.Screen
 
 Place :: struct {
 	screen: Screen,
@@ -73,7 +71,7 @@ go_forward :: proc() {step_place(&forward_stack, &back_stack)}
 step_place :: proc(from, to: ^[dynamic]Place) {
 	for len(from) > 0 {
 		p := pop(from)
-		if p.board != 0 && (board(p.board).deleted || board(p.board).archived != 0) do continue
+		if p.board != 0 && board_gone(p.board) do continue
 		if p == app.at do continue
 		append(to, app.at)
 		set_place(p, remember = false)
@@ -84,12 +82,39 @@ step_place :: proc(from, to: ^[dynamic]Place) {
 set_place :: proc(p: Place, remember := true) {
 	if remember && p != app.at do remember_place()
 	app.at = p
-	if p.card != 0 && (card(p.card).deleted || card(p.card).archived != 0) do app.card = 0
-	if p.board != 0 && (board(p.board).deleted || board(p.board).archived != 0) do app.at = {}
+	if p.card != 0 && card_gone(p.card) do app.card = 0
+	if p.board != 0 && board_gone(p.board) do app.at = {}
 	app.viewer = 0
 	app.adding_card, app.adding_list, app.list_rename, app.renaming = 0, false, 0, 0
 	close_card_edits()
 	blur_field()
+}
+
+board_gone :: proc(b: Board_Id) -> bool {return board(b).id == 0 || board(b).archived != 0}
+card_gone :: proc(c: Card_Id) -> bool {return card(c).id == 0 || card(c).archived != 0}
+
+// The place as the database last had it.
+@(private = "file")
+saved: Place
+
+// restore_place goes back to where the app was left, as far as that's still there.
+@(private = "file")
+restore_place :: proc() {
+	row, err := db.place_get()
+	check(err)
+	p := Place{row.screen, row.board, row.card}
+	saved = p
+	if p.board != 0 && board_gone(p.board) do p = {}
+	if p.screen == .Board && p.board == 0 do p = {}
+	if p.card != 0 && (card_gone(p.card) || board_of(p.card) != p.board) do p.card = 0
+	app.at = p
+}
+
+@(private = "file")
+save_place :: proc() {
+	if app.at == saved do return
+	saved = app.at
+	check(db.place_set(saved.screen, saved.board, saved.card))
 }
 
 go_boards :: proc() {set_place({screen = .Boards})}
@@ -98,8 +123,7 @@ go_board :: proc(b: Board_Id) {set_place({screen = .Board, board = b})}
 
 open_card :: proc(c: Card_Id) {
 	set_place({screen = .Board, board = board_of(c), card = c})
-	card(c).opened = now()
-	db.dirty = true
+	set_card_opened(c)
 }
 
 close_card :: proc() {
@@ -123,12 +147,14 @@ set_ui :: proc(s: ^string, v: string) {
 }
 
 main :: proc() {
+	context.logger = log.create_console_logger(.Warning, {.Level})
 	pin_now()
 	// --dui-* options go to dui's test harness (tools/shots.nu), not the CLI.
 	if len(os.args) > 1 && !strings.has_prefix(os.args[1], "--dui-") do os.exit(cli_main(os.args[1:]))
 
 	cli_serve_init()
-	db_open()
+	store_open()
+	restore_place()
 	history_init()
 
 	config := dui.Config {
@@ -152,17 +178,15 @@ main :: proc() {
 		}
 	}
 	code := dui.run(config, frame)
-	db_save()
 	cli_serve_stop()
+	db.close()
 	if code != 0 do os.exit(code)
 }
 
 frame :: proc(u: ^dui.UI) {
 	ui = u
-	if dui.quit_requested(ui) {
-		db_save()
-		dui.quit(ui)
-	}
+	if dui.quit_requested(ui) do dui.quit(ui)
+	cache_frame()
 	cli_serve_frame()
 	probe_take()
 	history_begin()
@@ -187,10 +211,9 @@ frame :: proc(u: ^dui.UI) {
 	history_commit()
 	edit_end_frame()
 
-	if db.dirty {
-		if ui.time - db.dirty_at > 0.5 do db_save()
-		else do dui.wake(ui, db.dirty_at + 0.55)
-	}
+	save_place()
+	// What changed after it was drawn shows on the next frame.
+	if cache_changed() do dui.wake(ui, ui.time + 0.01)
 	free_all(context.temp_allocator)
 }
 

@@ -1,0 +1,80 @@
+-- Ids are AUTOINCREMENT so that a ref such as c12 never comes to mean another card.
+
+CREATE TABLE boards (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	title TEXT NOT NULL,
+	pos REAL NOT NULL,
+	archived INTEGER NOT NULL
+);
+
+CREATE TABLE lists (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	board INTEGER NOT NULL REFERENCES boards(id),
+	title TEXT NOT NULL,
+	pos REAL NOT NULL,
+	archived INTEGER NOT NULL
+);
+CREATE INDEX lists_board ON lists (board);
+
+CREATE TABLE cards (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	list INTEGER NOT NULL REFERENCES lists(id),
+	title TEXT NOT NULL,
+	body TEXT NOT NULL,
+	pos REAL NOT NULL,
+	labels INTEGER NOT NULL,
+	cover INTEGER NOT NULL,
+	created INTEGER NOT NULL,
+	opened INTEGER NOT NULL,
+	archived INTEGER NOT NULL
+);
+CREATE INDEX cards_list ON cards (list);
+
+CREATE TABLE labels (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	board INTEGER NOT NULL REFERENCES boards(id),
+	slot INTEGER NOT NULL,
+	name TEXT NOT NULL,
+	tint INTEGER NOT NULL
+);
+CREATE INDEX labels_board ON labels (board);
+
+CREATE TABLE items (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	card INTEGER NOT NULL REFERENCES cards(id),
+	text TEXT NOT NULL,
+	done INTEGER NOT NULL,
+	pos REAL NOT NULL
+);
+CREATE INDEX items_card ON items (card);
+
+CREATE TABLE events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	card INTEGER NOT NULL REFERENCES cards(id),
+	kind INTEGER NOT NULL,
+	text TEXT NOT NULL,
+	at INTEGER NOT NULL
+);
+CREATE INDEX events_card ON events (card);
+
+CREATE TABLE files (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	card INTEGER NOT NULL REFERENCES cards(id),
+	kind INTEGER NOT NULL,
+	path TEXT NOT NULL,
+	name TEXT NOT NULL,
+	size INTEGER NOT NULL,
+	w INTEGER NOT NULL,
+	h INTEGER NOT NULL,
+	count INTEGER NOT NULL,
+	added INTEGER NOT NULL
+);
+CREATE INDEX files_card ON files (card);
+
+-- Where the app was left, one row.
+CREATE TABLE place (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	screen INTEGER NOT NULL,
+	board INTEGER NOT NULL,
+	card INTEGER NOT NULL
+);

@@ -11,9 +11,15 @@ SHEET_W :: 720
 // A sent comment fades in at its place while the older ones move down. The
 // slide is mostly done before the comment shows, so they don't cross.
 @(private = "file")
-SEND :: dui.Timing{duration = 0.18, ease = dui.LINEAR}
+SEND :: dui.Timing {
+	duration = 0.18,
+	ease     = dui.LINEAR,
+}
 @(private = "file")
-SLIDE :: dui.Timing{duration = 0.18, ease = dui.EASE_OUT}
+SLIDE :: dui.Timing {
+	duration = 0.18,
+	ease     = dui.EASE_OUT,
+}
 
 // What's under a section heading starts where the heading's text does.
 @(private = "file")
@@ -34,7 +40,7 @@ card_modal :: proc() {
 		shown = 0
 		return
 	}
-	if card(c).deleted {
+	if card(c).id == 0 {
 		shown = 0
 		if app.card != 0 do close_card()
 		return
@@ -155,7 +161,7 @@ sheet_head :: proc(c: Card_Id) {
 				n.title,
 				{size = 23, color = FG, w = .Semibold, lh = 1.25, placeholder = "Untitled"},
 			)
-			if f.changed do set_text(&n.title, f.text)
+			if f.changed do set_card_title(c, f.text)
 			if f.submitted || f.cancelled do blur_field()
 		}
 		if icon_button(.X, 30, "Close", fill = SECONDARY).clicked do close_card()
@@ -211,7 +217,7 @@ sheet_description :: proc(c: Card_Id) {
 				n.body,
 				{size = 14, color = FG, lh = 1.55, multiline = true, rows = 3, placeholder = "Add a description"},
 			)
-			if f.changed do set_text(&n.body, strings.trim_space(f.text) == "" ? "" : f.text)
+			if f.changed do set_card_body(c, strings.trim_space(f.text) == "" ? "" : f.text)
 			if f.submitted || f.cancelled do blur_field()
 		}
 	}
@@ -223,7 +229,10 @@ sheet_checklist :: proc(c: Card_Id) {
 		if dui.row(ui, {width = dui.grow(), gap = TIGHT, align = .Center}) do section_head(.Checklist, "Checklist")
 		// Rows reach TIGHT left of the sheet's content, so their padding leaves
 		// checkboxes and the plus in the headings' icon column.
-		rows := dui.Box{width = dui.fixed(SHEET_W - 2 * SECTION + TIGHT), translate = {-TIGHT, 0}}
+		rows := dui.Box {
+			width     = dui.fixed(SHEET_W - 2 * SECTION + TIGHT),
+			translate = {-TIGHT, 0},
+		}
 		if dui.column(ui, rows) {
 			items := items_of(c)
 			res: dui.Reorder
@@ -274,30 +283,24 @@ sheet_checklist :: proc(c: Card_Id) {
 
 @(private = "file")
 check_item :: proc(it: int) {
-	item := &db.items[it]
+	n := item(it)
 	if dui.row(
 		ui,
 		{width = dui.grow(), height = dui.fixed(32), padding = {TIGHT, 0, TIGHT, 0}, gap = TIGHT, align = .Center},
 	) {
-		if checkbox(item.done) {
-			item.done = !item.done
-			touch()
-		}
+		if checkbox(n.done) do set_item_done(it, !n.done)
 		fid := id("item", it)
 		if app.item_editing == it {
-			f := edit_field(fid, item.text, {size = 13.5, color = FG})
-			if f.changed do set_text(&item.text, f.text)
+			f := edit_field(fid, n.text, {size = 13.5, color = FG})
+			if f.changed do set_item_text(it, f.text)
 			if f.submitted || f.cancelled || !focused(fid) {
-				if item.text == "" {
-					item.deleted = true
-					touch()
-				}
+				if item(it).text == "" do delete_item(it)
 				app.item_editing = 0
 				blur_field()
 			}
 		} else {
-			if dui.box(ui, {width = dui.grow(), clickable = true, cursor = .Text, role = .Button, label = item.text}) {
-				txt(item.text, 13.5, FG, width = dui.grow())
+			if dui.box(ui, {width = dui.grow(), clickable = true, cursor = .Text, role = .Button, label = n.text}) {
+				txt(n.text, 13.5, FG, width = dui.grow())
 			}
 			if dui.interact(ui, ui.last_id).clicked {
 				app.item_editing = it
@@ -324,7 +327,7 @@ sheet_files :: proc(c: Card_Id) {
 
 @(private = "file")
 file_row :: proc(c: Card_Id, i: int) {
-	f := &db.files[i]
+	f := file(i)
 	if dui.row(
 		ui,
 		{
@@ -347,9 +350,9 @@ file_row :: proc(c: Card_Id, i: int) {
 			if app.file_rename == i {
 				fid := id("file-name", i)
 				f2 := edit_field(fid, f.name, {size = 13.5, color = FG, w = .Medium})
-				if f2.changed do set_text(&f.name, f2.text)
+				if f2.changed do set_file_name(i, f2.text)
 				if f2.submitted || f2.cancelled || !focused(fid) {
-					if f.name == "" do set_text(&f.name, "Untitled")
+					if file(i).name == "" do set_file_name(i, "Untitled")
 					app.file_rename = 0
 					blur_field()
 				}
@@ -366,17 +369,14 @@ file_row :: proc(c: Card_Id, i: int) {
 				focus_field(id("file-name", i), all = true)
 			}
 			if f.kind == .Image {
-				is_cover := card(c).cover == i32(i)
+				is_cover := card(c).cover == i
 				if dui.menu_item(ui, is_cover ? "Remove cover" : "Make cover") {
-					card(c).cover = is_cover ? 0 : i32(i)
-					touch()
+					set_card_cover(c, is_cover ? 0 : i)
 				}
 			}
 			dui.menu_separator(ui)
 			if dui.menu_item(ui, "Remove") {
-				f.deleted = true
-				if card(c).cover == i32(i) do card(c).cover = 0
-				touch()
+				delete_file(i)
 			}
 		}
 		if dui.interact(ui, row).clicked && app.file_rename != i do open_file(i)
@@ -386,7 +386,7 @@ file_row :: proc(c: Card_Id, i: int) {
 // thumb is a file's picture: the image itself, a video's first frame
 // with a play mark, or the icon of its kind.
 thumb :: proc(i: int, w, h: f32) {
-	f := db.files[i]
+	f := file(i)
 	b := dui.Box {
 		width        = dui.fixed(w),
 		height       = dui.fixed(h),
@@ -457,32 +457,31 @@ sheet_comments :: proc(c: Card_Id) {
 				)
 				if f.changed do set_ui(&app.comment, f.text)
 				if f.submitted && strings.trim_space(app.comment) != "" {
-					add_comment(c, strings.trim_space(app.comment))
+					app.comment_sent = add_comment(c, strings.trim_space(app.comment))
 					set_ui(&app.comment, "")
-					app.comment_sent = len(db.events) - 1
 					edit_set(fid, "")
 				}
 				if f.cancelled do blur_field()
 			}
-			for e in events_of(c) do if db.events[e].kind == .Comment do comment(e, sent)
+			for e in events_of(c) do if event(e).kind == .Comment do comment(e, sent)
 		}
 	}
 }
 
 @(private = "file")
 comment :: proc(e: int, sent: f32) {
-	ev := &db.events[e]
+	ev := event(e)
 	arriving := app.comment_sent == e
 	if dui.column(
-		ui,
-		{
-			width = dui.grow(),
-			gap = FUSED,
-			key = u64(e),
-			opacity = arriving ? max((sent - 0.4) / 0.6, dui.MIN_OPACITY) : 1,
-			// The one arriving appears in place, without sliding.
-			transition = arriving ? {} : {timing = SLIDE, properties = {.Position}},
-		},
+	ui,
+	{
+		width      = dui.grow(),
+		gap        = FUSED,
+		key        = u64(e),
+		opacity    = arriving ? max((sent - 0.4) / 0.6, dui.MIN_OPACITY) : 1,
+		// The one arriving appears in place, without sliding.
+		transition = arriving ? {} : {timing = SLIDE, properties = {.Position}},
+	},
 	) {
 		txt(ago(ev.at), 12, MUTED)
 		fid := id("comment-edit", e)
@@ -504,12 +503,9 @@ comment :: proc(e: int, sent: f32) {
 		) {
 			if editing {
 				f := edit_field(fid, ev.text, {size = 13.5, color = FG, lh = 1.45})
-				if f.changed do set_text(&ev.text, f.text)
+				if f.changed do set_event_text(e, f.text)
 				if f.submitted || f.cancelled || !focused(fid) {
-					if strings.trim_space(ev.text) == "" {
-						ev.deleted = true
-						touch()
-					}
+					if strings.trim_space(event(e).text) == "" do delete_event(e)
 					app.comment_edit = 0
 					blur_field()
 				}
@@ -538,7 +534,7 @@ open_labels :: proc(c: Card_Id, at: Rect) {
 label_picker :: proc() {
 	c := app.labels_for
 	if c == 0 do return
-	if card(c).deleted {
+	if card(c).id == 0 {
 		app.labels_for = 0
 		return
 	}
@@ -598,7 +594,7 @@ label_picker :: proc() {
 			found: Label_Id
 			for l in labels_of(b) do if strings.equal_fold(label(l).name, q) do found = l
 			if found == 0 do found = new_label(b, q)
-			if int(label(found).slot) not_in card(c).labels do toggle_label(c, found)
+			if int(label(found).slot) not_in label_set(c) do toggle_label(c, found)
 			set_ui(&app.label_query, "")
 			edit_set(id("label-query"), "")
 		}
@@ -611,7 +607,7 @@ label_picker :: proc() {
 			label_editor(l)
 			continue
 		}
-		on := int(lb.slot) in card(c).labels
+		on := int(lb.slot) in label_set(c)
 		if dui.row(
 			ui,
 			{
@@ -651,7 +647,7 @@ label_editor :: proc(l: Label_Id) {
 		fid := id("label-name", int(l))
 		if dui.box(ui, {width = dui.grow(), padding = dui.all(TIGHT), radius = 6, border = RING, border_width = 1}) {
 			f := edit_field(fid, lb.name, {size = 13.5, color = FG})
-			if f.changed do set_text(&lb.name, f.text)
+			if f.changed do set_label_name(l, f.text)
 			if f.submitted || f.cancelled {
 				app.label_edit = 0
 				focus_field(id("label-query"))
@@ -676,8 +672,7 @@ label_editor :: proc(l: Label_Id) {
 					},
 				) {}
 				if dui.interact(ui, ui.last_id).clicked {
-					lb.tint = t
-					touch()
+					set_label_tint(l, t)
 				}
 			}
 			dui.spacer(ui)

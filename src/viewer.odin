@@ -9,11 +9,11 @@ import "libs:dui"
 viewer :: proc() {
 	i := app.viewer
 	if i == 0 do return
-	if i >= len(db.files) || db.files[i].deleted {
+	if file(i).id == 0 {
 		app.viewer = 0
 		return
 	}
-	f := db.files[i]
+	f := file(i)
 	media := media_of(f.card)
 	at := 0
 	for m, k in media do if m == i do at = k

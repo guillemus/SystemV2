@@ -1,214 +1,546 @@
 package systemv2
 
+import "app:db"
 import "core:c/libc"
 import "core:fmt"
 import "core:mem"
+import "core:mem/virtual"
 import "core:os"
-import "core:reflect"
-import "core:slice"
 import "core:strconv"
 import "core:strings"
 
-// One person's boards. Boards hold lists, lists hold cards, and a card has
-// labels, a description, a checklist, files and comments. Each kind of row
-// sits in its own array and points at others by index; index 0 is never
-// used, so 0 means none, and a row deleted for good keeps its slot.
-// Archived rows show on the Archived screen until restored or deleted.
+// One person's boards. Boards hold lists, lists hold cards, and a card has labels, a
+// description, a checklist, files and comments. Rows live in the database (src/db); what's on
+// screen is read through a cache that every change empties. A row that isn't there reads as
+// zero, with id 0. Archived rows show on the Archived screen until restored or deleted.
 
-Board_Id :: distinct i32
-List_Id :: distinct i32
-Card_Id :: distinct i32
-Label_Id :: distinct i32
+Board_Id :: db.Board_Id
+List_Id :: db.List_Id
+Card_Id :: db.Card_Id
+Label_Id :: db.Label_Id
 
-// Time is unix seconds.
-Time :: i64
+Board :: db.Board_Row
+List :: db.List_Row
+Card :: db.Card
+Label :: db.Label_Row
+Item :: db.Item_Row
+Event :: db.Event_Row
+File :: db.File_Row
 
-Board :: struct {
-	title:    string,
-	pos:      f32,
-	archived: Time,
-	deleted:  bool,
-}
-
-List :: struct {
-	board:    Board_Id,
-	title:    string,
-	pos:      f32,
-	archived: Time,
-	deleted:  bool,
-}
+Event_Kind :: db.Event_Kind
+File_Kind :: db.File_Kind
+Tint :: db.Tint
+Archived :: db.Archived
 
 // A card's labels are slots among its board's labels.
 Label_Set :: bit_set[0 ..< 64;u64]
 
-Card :: struct {
-	list:     List_Id,
-	title:    string,
-	body:     string,
-	pos:      f32,
-	labels:   Label_Set,
-	cover:    i32, // a file, shown over the title
-	created:  Time,
-	opened:   Time,
-	archived: Time,
-	deleted:  bool,
-}
+// Time is unix seconds.
+Time :: i64
 
-Label :: struct {
-	board:   Board_Id,
-	slot:    u8,
-	name:    string,
-	tint:    Tint,
-	deleted: bool,
-}
-
-Item :: struct {
-	card:    Card_Id,
-	text:    string,
-	done:    bool,
-	pos:     f32,
-	deleted: bool,
-}
-
-Event_Kind :: enum u8 {
-	Comment,
-	Activity,
-}
-
-Event :: struct {
-	card:    Card_Id,
-	kind:    Event_Kind,
-	text:    string,
-	at:      Time,
-	deleted: bool,
-}
-
-File_Kind :: enum u8 {
-	File,
-	Folder,
-	Image,
-	Video,
-}
-
-// A file is linked where it lies on disk, not copied.
-File :: struct {
-	card:    Card_Id,
-	kind:    File_Kind,
-	path:    string,
-	name:    string,
-	size:    i64, // bytes, for a file
-	w:       i32, // pixels, for an image
-	h:       i32,
-	count:   i32, // items in a folder, seconds of a video
-	added:   Time,
-	deleted: bool,
-}
-
-Data :: struct {
-	boards: [dynamic]Board,
-	lists:  [dynamic]List,
-	cards:  [dynamic]Card,
-	labels: [dynamic]Label,
-	items:  [dynamic]Item,
-	events: [dynamic]Event,
-	files:  [dynamic]File,
-}
-
-Store :: struct {
-	using data: Data,
-	dirty:      bool,
-	dirty_at:   f64,
-	gen:        u64, // bumped on every change
-}
-
-db: Store
-
-board :: proc(b: Board_Id) -> ^Board {return &db.boards[in_range(int(b), len(db.boards))]}
-list :: proc(l: List_Id) -> ^List {return &db.lists[in_range(int(l), len(db.lists))]}
-card :: proc(c: Card_Id) -> ^Card {return &db.cards[in_range(int(c), len(db.cards))]}
-label :: proc(l: Label_Id) -> ^Label {return &db.labels[in_range(int(l), len(db.labels))]}
+// The cache. Emptying it only forgets: what was read stays in memory until a later frame, so
+// strings and slices in hand hold up through the change that outdated them.
 
 @(private = "file")
-in_range :: proc(i, n: int) -> int {
-	return i > 0 && i < n ? i : 0
+Cache :: struct {
+	mem:       [2]virtual.Arena,
+	current:   int,
+	stale:     bool, // changed since the last frame was drawn
+	failed:    bool, // a db call failed
+	boards:    map[Board_Id]Board,
+	lists:     map[List_Id]List,
+	cards:     map[Card_Id]Card,
+	labels:    map[Label_Id]Label,
+	items:     map[int]Item,
+	events:    map[int]Event,
+	files:     map[int]File,
+	lists_of:  map[Board_Id][]List_Id,
+	cards_of:  map[List_Id][]Card_Id,
+	labels_of: map[Board_Id][]Label_Id,
+	items_of:  map[Card_Id][]int,
+	events_of: map[Card_Id][]int,
+	files_of:  map[Card_Id][]int,
+	live:      Maybe([]Board_Id),
+	archived:  Maybe([]Archived),
+	texts:     Maybe(Texts),
 }
 
-// store_init gives every table its unused first row.
-store_init :: proc() {
-	if len(db.boards) == 0 do append(&db.boards, Board{deleted = true})
-	if len(db.lists) == 0 do append(&db.lists, List{deleted = true})
-	if len(db.cards) == 0 do append(&db.cards, Card{deleted = true})
-	if len(db.labels) == 0 do append(&db.labels, Label{deleted = true})
-	if len(db.items) == 0 do append(&db.items, Item{deleted = true})
-	if len(db.events) == 0 do append(&db.events, Event{deleted = true})
-	if len(db.files) == 0 do append(&db.files, File{deleted = true})
+// Everything search looks through.
+Texts :: struct {
+	cards:    []db.Card_Text,
+	comments: []db.Comment_Text,
+	files:    []db.File_Text,
 }
 
-touch :: proc() {
-	db.dirty = true
-	db.dirty_at = ui != nil ? ui.time : 0
-	db.gen += 1
+@(private = "file")
+CACHE_LIMIT :: 4 << 20
+
+@(private = "file")
+cache: Cache
+
+@(private = "file")
+alloc :: proc() -> mem.Allocator {
+	return virtual.arena_allocator(&cache.mem[cache.current])
 }
 
-set_text :: proc(s: ^string, v: string) {
-	if s^ == v do return
-	delete(s^)
-	s^ = strings.clone(v)
-	touch()
+changed :: proc() {
+	cache.stale = true
+	clear(&cache.boards)
+	clear(&cache.lists)
+	clear(&cache.cards)
+	clear(&cache.labels)
+	clear(&cache.items)
+	clear(&cache.events)
+	clear(&cache.files)
+	clear(&cache.lists_of)
+	clear(&cache.cards_of)
+	clear(&cache.labels_of)
+	clear(&cache.items_of)
+	clear(&cache.events_of)
+	clear(&cache.files_of)
+	cache.live, cache.archived, cache.texts = nil, nil, nil
 }
 
-// Rows with strings are copied and freed through their string fields.
+// cache_frame frees what old frames read, once there's much of it.
+cache_frame :: proc() {
+	if cache.mem[cache.current].total_used < CACHE_LIMIT do return
+	cache.current = 1 - cache.current
+	virtual.arena_free_all(&cache.mem[cache.current])
+	changed()
+}
 
-row_clone :: proc(r: $T, a := context.allocator) -> T {
-	c := r
-	for f in reflect.struct_fields_zipped(T) {
-		if f.type.id != string do continue
-		s := (^string)(uintptr(&c) + f.offset)
-		s^ = strings.clone(s^, a)
+// cache_changed says whether anything changed since last asked.
+cache_changed :: proc() -> bool {
+	defer cache.stale = false
+	return cache.stale
+}
+
+// check notes a failed db call, which dsql has logged.
+check :: proc(err: db.Error) {
+	if err != .None && err != .No_Rows do cache.failed = true
+}
+
+// db_failed says whether a call failed since last asked.
+db_failed :: proc() -> bool {
+	defer cache.failed = false
+	return cache.failed
+}
+
+// Rows.
+
+@(private = "file")
+row :: proc(m: ^map[$K]$V, id: K, get: proc(_: K, _: mem.Allocator) -> (V, db.Error)) -> V {
+	if r, ok := m[id]; ok do return r
+	r, err := get(id, alloc())
+	check(err)
+	m[id] = r
+	return r
+}
+
+board :: proc(b: Board_Id) -> Board {return row(&cache.boards, b, db.board_get)}
+list :: proc(l: List_Id) -> List {return row(&cache.lists, l, db.list_get)}
+card :: proc(c: Card_Id) -> Card {return row(&cache.cards, c, db.card_get)}
+label :: proc(l: Label_Id) -> Label {return row(&cache.labels, l, db.label_get)}
+item :: proc(i: int) -> Item {return row(&cache.items, i, db.item_get)}
+event :: proc(e: int) -> Event {return row(&cache.events, e, db.event_get)}
+file :: proc(f: int) -> File {return row(&cache.files, f, db.file_get)}
+
+// Lookups, each in its order.
+
+// Keeps the rows a query read and returns their ids.
+@(private = "file")
+keep :: proc(m: ^map[$K]$V, rows: [dynamic]V, err: db.Error) -> []K {
+	check(err)
+	ids := make([]K, len(rows), alloc())
+	for r, i in rows {
+		ids[i] = r.id
+		m[r.id] = r
 	}
+	return ids
+}
+
+boards_live :: proc() -> []Board_Id {
+	if ids, ok := cache.live.?; ok do return ids
+	ids := keep(&cache.boards, db.board_list(alloc()))
+	cache.live = ids
+	return ids
+}
+
+lists_of :: proc(b: Board_Id) -> []List_Id {
+	if ids, ok := cache.lists_of[b]; ok do return ids
+	ids := keep(&cache.lists, db.list_list(b, alloc()))
+	cache.lists_of[b] = ids
+	return ids
+}
+
+cards_of :: proc(l: List_Id) -> []Card_Id {
+	if ids, ok := cache.cards_of[l]; ok do return ids
+	ids := keep(&cache.cards, db.card_list(l, alloc()))
+	cache.cards_of[l] = ids
+	return ids
+}
+
+labels_of :: proc(b: Board_Id) -> []Label_Id {
+	if ids, ok := cache.labels_of[b]; ok do return ids
+	ids := keep(&cache.labels, db.label_list(b, alloc()))
+	cache.labels_of[b] = ids
+	return ids
+}
+
+items_of :: proc(c: Card_Id) -> []int {
+	if ids, ok := cache.items_of[c]; ok do return ids
+	ids := keep(&cache.items, db.item_list(c, alloc()))
+	cache.items_of[c] = ids
+	return ids
+}
+
+// events_of are a card's comments and what happened to it, newest first.
+events_of :: proc(c: Card_Id) -> []int {
+	if ids, ok := cache.events_of[c]; ok do return ids
+	ids := keep(&cache.events, db.event_list(c, alloc()))
+	cache.events_of[c] = ids
+	return ids
+}
+
+files_of :: proc(c: Card_Id) -> []int {
+	if ids, ok := cache.files_of[c]; ok do return ids
+	ids := keep(&cache.files, db.file_list(c, alloc()))
+	cache.files_of[c] = ids
+	return ids
+}
+
+// archived lists what's archived, the latest first.
+archived :: proc() -> []Archived {
+	if items, ok := cache.archived.?; ok do return items
+	items, err := db.archived_list(alloc())
+	check(err)
+	cache.archived = items[:]
+	return items[:]
+}
+
+texts :: proc() -> Texts {
+	if t, ok := cache.texts.?; ok do return t
+	cards, cards_err := db.card_texts(alloc())
+	comments, comments_err := db.comment_texts(alloc())
+	files, files_err := db.file_texts(alloc())
+	check(cards_err)
+	check(comments_err)
+	check(files_err)
+	t := Texts{cards[:], comments[:], files[:]}
+	cache.texts = t
+	return t
+}
+
+board_of :: proc(c: Card_Id) -> Board_Id {
+	return list(card(c).list).board
+}
+
+label_set :: proc(c: Card_Id) -> Label_Set {
+	return transmute(Label_Set)card(c).labels
+}
+
+// card_labels are the labels on a card, in the board's order.
+card_labels :: proc(c: Card_Id) -> []Label_Id {
+	out := make([dynamic]Label_Id, context.temp_allocator)
+	set := label_set(c)
+	for l in labels_of(board_of(c)) do if int(label(l).slot) in set do append(&out, l)
+	return out[:]
+}
+
+Card_Counts :: struct {
+	done, items, comments, files: int,
+}
+
+card_counts :: proc(c: Card_Id) -> Card_Counts {
+	n := card(c)
+	return {n.done, n.items, n.comments, n.files}
+}
+
+// cover_of is the image shown over a card, or "".
+cover_of :: proc(c: Card_Id) -> string {
+	return card(c).cover_path
+}
+
+// Changes. Each is written at once.
+
+@(private = "file")
+wrote :: proc(err: db.Error) {
+	check(err)
+	changed()
+}
+
+// pos_before is a position that sorts before the index-th of positions.
+pos_before :: proc(ps: []f32, index: int) -> f32 {
+	switch {
+	case len(ps) == 0:
+		return 1
+	case index <= 0:
+		return ps[0] - 1
+	case index >= len(ps):
+		return ps[len(ps) - 1] + 1
+	}
+	return (ps[index - 1] + ps[index]) / 2
+}
+
+new_board :: proc(title: string) -> Board_Id {
+	pos, err := db.board_pos_end()
+	check(err)
+	b, create_err := db.board_create(title, pos)
+	wrote(create_err)
+	return b
+}
+
+move_board :: proc(b: Board_Id, index: int) {
+	ps := make([dynamic]f32, context.temp_allocator)
+	for x in boards_live() do if x != b do append(&ps, board(x).pos)
+	wrote(db.board_set_pos(b, pos_before(ps[:], index)))
+}
+
+new_list :: proc(b: Board_Id, title: string) -> List_Id {
+	pos, err := db.list_pos_end(b)
+	check(err)
+	l, create_err := db.list_create(b, title, pos)
+	wrote(create_err)
+	return l
+}
+
+move_list :: proc(l: List_Id, index: int) {
+	ps := make([dynamic]f32, context.temp_allocator)
+	for x in lists_of(list(l).board) do if x != l do append(&ps, list(x).pos)
+	wrote(db.list_set_pos(l, pos_before(ps[:], index)))
+}
+
+new_card :: proc(l: List_Id, title: string) -> Card_Id {
+	pos, err := db.card_pos_end(l)
+	check(err)
+	check(db.begin())
+	c, create_err := db.card_create(l, title, pos, now())
+	wrote(create_err)
+	activity(c, fmt.tprintf("Added to %s", untitled(list(l).title)))
+	check(db.commit())
 	return c
 }
 
-row_free :: proc(r: ^$T) {
-	for f in reflect.struct_fields_zipped(T) {
-		if f.type.id != string do continue
-		s := (^string)(uintptr(r) + f.offset)
-		delete(s^)
-		s^ = ""
+// move_card puts a card into list l before its index-th other card.
+move_card :: proc(c: Card_Id, l: List_Id, index: int) {
+	from := card(c).list
+	ps := make([dynamic]f32, context.temp_allocator)
+	for x in cards_of(l) do if x != c do append(&ps, card(x).pos)
+	check(db.begin())
+	wrote(db.card_move(c, l, pos_before(ps[:], index)))
+	if from != l do activity(c, fmt.tprintf("Moved from %s to %s", untitled(list(from).title), untitled(list(l).title)))
+	check(db.commit())
+}
+
+activity :: proc(c: Card_Id, text: string) {
+	_, err := db.event_create(c, .Activity, text, now())
+	wrote(err)
+}
+
+add_comment :: proc(c: Card_Id, text: string) -> int {
+	e, err := db.event_create(c, .Comment, text, now())
+	wrote(err)
+	return e
+}
+
+add_item :: proc(c: Card_Id, text: string) -> int {
+	pos, err := db.item_pos_end(c)
+	check(err)
+	i, create_err := db.item_create(c, text, pos)
+	wrote(create_err)
+	return i
+}
+
+move_item :: proc(it: int, index: int) {
+	ps := make([dynamic]f32, context.temp_allocator)
+	for i in items_of(item(it).card) do if i != it do append(&ps, item(i).pos)
+	wrote(db.item_set_pos(it, pos_before(ps[:], index)))
+}
+
+set_board_title :: proc(b: Board_Id, v: string) {
+	if board(b).title != v do wrote(db.board_set_title(b, v))
+}
+
+set_list_title :: proc(l: List_Id, v: string) {
+	if list(l).title != v do wrote(db.list_set_title(l, v))
+}
+
+set_card_title :: proc(c: Card_Id, v: string) {
+	if card(c).title != v do wrote(db.card_set_title(c, v))
+}
+
+set_card_body :: proc(c: Card_Id, v: string) {
+	if card(c).body != v do wrote(db.card_set_body(c, v))
+}
+
+set_card_cover :: proc(c: Card_Id, f: int) {wrote(db.card_set_cover(c, f))}
+set_card_opened :: proc(c: Card_Id) {wrote(db.card_set_opened(c, now()))}
+
+set_item_text :: proc(i: int, v: string) {
+	if item(i).text != v do wrote(db.item_set_text(i, v))
+}
+
+set_item_done :: proc(i: int, done: bool) {wrote(db.item_set_done(i, done))}
+delete_item :: proc(i: int) {wrote(db.item_delete(i))}
+
+set_event_text :: proc(e: int, v: string) {
+	if event(e).text != v do wrote(db.event_set_text(e, v))
+}
+
+delete_event :: proc(e: int) {wrote(db.event_delete(e))}
+
+set_file_name :: proc(f: int, v: string) {
+	if file(f).name != v do wrote(db.file_set_name(f, v))
+}
+
+set_file_pixels :: proc(f: int, w, h: i32) {wrote(db.file_set_pixels(f, w, h))}
+set_file_count :: proc(f: int, path: string, count: i32) {wrote(db.file_set_count(f, path, count))}
+delete_file :: proc(f: int) {wrote(db.file_delete(f))}
+
+// new_label makes a label on board b in the next free slot and colour.
+new_label :: proc(b: Board_Id, name: string) -> Label_Id {
+	used: Label_Set
+	n := 0
+	for l in labels_of(b) {
+		used += {int(label(l).slot)}
+		n += 1
+	}
+	slot := 0
+	for slot < 63 && (slot in used) do slot += 1
+	tints := [?]Tint{.Sky, .Amber, .Green, .Pink, .Red, .Gray}
+	l, err := db.label_create(b, u8(slot), name, tints[n % len(tints)])
+	wrote(err)
+	return l
+}
+
+set_label_name :: proc(l: Label_Id, v: string) {
+	if label(l).name != v do wrote(db.label_set_name(l, v))
+}
+
+set_label_tint :: proc(l: Label_Id, t: Tint) {wrote(db.label_set_tint(l, t))}
+delete_label :: proc(l: Label_Id) {wrote(db.label_delete(l))}
+
+toggle_label :: proc(c: Card_Id, l: Label_Id) {
+	set := label_set(c) ~ {int(label(l).slot)}
+	wrote(db.card_set_labels(c, transmute(i64)set))
+}
+
+// Archiving and deleting.
+
+archive_board :: proc(b: Board_Id) {wrote(db.board_set_archived(b, now()))}
+archive_list :: proc(l: List_Id) {wrote(db.list_set_archived(l, now()))}
+archive_card :: proc(c: Card_Id) {wrote(db.card_set_archived(c, now()))}
+
+restore :: proc(a: Archived) {
+	check(db.begin())
+	switch a.kind {
+	case .Board:
+		wrote(db.board_set_archived(Board_Id(a.id), 0))
+	case .List:
+		wrote(db.list_set_archived(List_Id(a.id), 0))
+	case .Card:
+		c := Card_Id(a.id)
+		l, b := card(c).list, board_of(c)
+		wrote(db.card_set_archived(c, 0))
+		// Its list may be archived too: it comes back with the card.
+		wrote(db.list_set_archived(l, 0))
+		wrote(db.board_set_archived(b, 0))
+	}
+	check(db.commit())
+}
+
+delete_board :: proc(b: Board_Id) {wrote(db.board_delete(b))}
+
+// delete_for_good drops a row and what's in it.
+delete_for_good :: proc(a: Archived) {
+	switch a.kind {
+	case .Board:
+		delete_board(Board_Id(a.id))
+	case .List:
+		wrote(db.list_delete(List_Id(a.id)))
+	case .Card:
+		wrote(db.card_delete(Card_Id(a.id)))
 	}
 }
 
-data_clone :: proc(d: ^Data, a: mem.Allocator) -> Data {
-	out: Data
-	copy_rows :: proc(dst: ^[dynamic]$T, src: [dynamic]T, a: mem.Allocator) {
-		dst^ = make([dynamic]T, 0, len(src), a)
-		for r in src do append(dst, row_clone(r, a))
-	}
-	copy_rows(&out.boards, d.boards, a)
-	copy_rows(&out.lists, d.lists, a)
-	copy_rows(&out.cards, d.cards, a)
-	copy_rows(&out.labels, d.labels, a)
-	copy_rows(&out.items, d.items, a)
-	copy_rows(&out.events, d.events, a)
-	copy_rows(&out.files, d.files, a)
-	return out
+// card_path is where a card is: "Work › Doing".
+card_path :: proc(c: Card_Id) -> string {
+	l := list(card(c).list)
+	return fmt.tprintf("%s › %s", untitled(board(l.board).title), untitled(l.title))
 }
 
-// data_set replaces the store's rows with heap copies of d's.
-data_set :: proc(d: ^Data) {
-	put :: proc(dst: ^[dynamic]$T, src: [dynamic]T) {
-		for &r in dst do row_free(&r)
-		clear(dst)
-		for r in src do append(dst, row_clone(r))
+index_fold :: proc(s, q: string) -> int {
+	if len(q) == 0 || len(q) > len(s) do return -1
+	for i in 0 ..= len(s) - len(q) do if strings.equal_fold(s[i:i + len(q)], q) do return i
+	return -1
+}
+
+// Opening.
+
+// store_open opens the database, and seeds it on a first run with $SV2_SEED. With cli it says
+// false, quietly, if the app holds it.
+store_open :: proc(cli := false) -> bool {
+	path := db.path()
+	fresh := path == ":memory:" || !os.exists(path)
+	if err := db.open(); err != nil {
+		if cli && err == db.Error.Busy do return false
+		fmt.eprintfln("systemv2: can't open %s: %v", path, err)
+		os.exit(1)
 	}
-	put(&db.boards, d.boards)
-	put(&db.lists, d.lists)
-	put(&db.cards, d.cards)
-	put(&db.labels, d.labels)
-	put(&db.items, d.items)
-	put(&db.events, d.events)
-	put(&db.files, d.files)
-	touch()
+	if fresh {
+		if sc := os.get_env("SV2_SEED", context.temp_allocator); sc != "" {
+			if !seed(sc) do fmt.eprintfln("systemv2: no scenario %q, one of %v", sc, SCENARIOS)
+		} else if os.get_env("SV2_DB", context.temp_allocator) == "" {
+			import_notes(fmt.tprintf("%s/notes.db", db.app_dir()))
+		}
+	}
+	return true
+}
+
+// import_notes brings the boards over from the notes app this was, once: its lists and open
+// tasks become cards, subtasks a checklist, the task's notes its description and its log
+// lines comments. Done tasks come over archived. The old file stays as it was.
+@(private = "file")
+import_notes :: proc(path: string) {
+	if !os.exists(path) do return
+	notes, logs, err := db.notes_read(path, context.temp_allocator)
+	if err != .None do return
+
+	boards := make(map[i64]Board_Id, context.temp_allocator)
+	lists := make(map[i64]List_Id, context.temp_allocator)
+	cards := make(map[i64]Card_Id, context.temp_allocator)
+	t := now()
+
+	check(db.begin())
+	for n in notes {
+		switch n.kind {
+		case 1:
+			boards[n.id] = new_board(n.title)
+		case 2:
+			if b, ok := boards[n.parent]; ok do lists[n.id] = new_list(b, n.title)
+		case 3:
+			if l, ok := lists[n.parent]; ok {
+				pos, pos_err := db.card_pos_end(l)
+				check(pos_err)
+				// Days since 1970, to noon that day.
+				c, create_err := db.card_create(l, n.title, pos, n.created * 86400 + 43200)
+				wrote(create_err)
+				set_card_body(c, n.body)
+				if n.done do wrote(db.card_set_archived(c, t))
+				cards[n.id] = c
+			} else if c, has := cards[n.parent]; has {
+				it := add_item(c, n.title)
+				set_item_done(it, n.done)
+			}
+		}
+	}
+	for log in logs {
+		c, ok := cards[log.note]
+		if !ok do continue
+		_, event_err := db.event_create(c, .Comment, log.text, log.day * 86400 + log.minute * 60)
+		wrote(event_err)
+	}
+	check(db.commit())
 }
 
 // Time.
@@ -274,346 +606,4 @@ ago :: proc(t: Time) -> string {
 		return fmt.tprintf("%s %d, %d", MONTHS[tm.tm_mon], tm.tm_mday, tm.tm_year + 1900)
 	}
 	return fmt.tprintf("%s %d", MONTHS[tm.tm_mon], tm.tm_mday)
-}
-
-// Lookups. The live rows of each kind, in their order.
-
-boards_live :: proc() -> []Board_Id {
-	out := make([dynamic]Board_Id, context.temp_allocator)
-	for b, i in db.boards do if i > 0 && !b.deleted && b.archived == 0 do append(&out, Board_Id(i))
-	slice.sort_by(out[:], proc(a, b: Board_Id) -> bool {return board(a).pos < board(b).pos})
-	return out[:]
-}
-
-lists_of :: proc(b: Board_Id) -> []List_Id {
-	out := make([dynamic]List_Id, context.temp_allocator)
-	for l, i in db.lists do if i > 0 && !l.deleted && l.archived == 0 && l.board == b do append(&out, List_Id(i))
-	slice.sort_by(out[:], proc(a, b: List_Id) -> bool {return list(a).pos < list(b).pos})
-	return out[:]
-}
-
-// Cards per list are asked for on every frame of a board, so they're kept
-// sorted and rebuilt only after a change.
-@(private = "file")
-Card_Index :: struct {
-	gen: u64,
-	ok:  bool,
-	of:  map[List_Id][dynamic]Card_Id,
-}
-
-@(private = "file")
-card_index: Card_Index
-
-cards_of :: proc(l: List_Id) -> []Card_Id {
-	ci := &card_index
-	if !ci.ok || ci.gen != db.gen {
-		for _, &v in ci.of do clear(&v)
-		for c, i in db.cards {
-			if i == 0 || c.deleted || c.archived != 0 do continue
-			if c.list not_in ci.of do ci.of[c.list] = make([dynamic]Card_Id)
-			append(&ci.of[c.list], Card_Id(i))
-		}
-		for _, &v in ci.of do slice.sort_by(v[:], proc(a, b: Card_Id) -> bool {return card(a).pos < card(b).pos})
-		ci.gen, ci.ok = db.gen, true
-	}
-	if v, ok := ci.of[l]; ok do return v[:]
-	return nil
-}
-
-board_of :: proc(c: Card_Id) -> Board_Id {
-	return list(card(c).list).board
-}
-
-labels_of :: proc(b: Board_Id) -> []Label_Id {
-	out := make([dynamic]Label_Id, context.temp_allocator)
-	for l, i in db.labels do if i > 0 && !l.deleted && l.board == b do append(&out, Label_Id(i))
-	return out[:]
-}
-
-// card_labels are the labels on a card, in the board's order.
-card_labels :: proc(c: Card_Id) -> []Label_Id {
-	out := make([dynamic]Label_Id, context.temp_allocator)
-	set := card(c).labels
-	for l in labels_of(board_of(c)) do if int(label(l).slot) in set do append(&out, l)
-	return out[:]
-}
-
-items_of :: proc(c: Card_Id) -> []int {
-	out := make([dynamic]int, context.temp_allocator)
-	for it, i in db.items do if i > 0 && !it.deleted && it.card == c do append(&out, i)
-	slice.sort_by(out[:], proc(a, b: int) -> bool {return db.items[a].pos < db.items[b].pos})
-	return out[:]
-}
-
-// events_of are a card's comments and what happened to it, newest first.
-events_of :: proc(c: Card_Id) -> []int {
-	out := make([dynamic]int, context.temp_allocator)
-	for e, i in db.events do if i > 0 && !e.deleted && e.card == c do append(&out, i)
-	slice.sort_by(out[:], proc(a, b: int) -> bool {
-		if db.events[a].at != db.events[b].at do return db.events[a].at > db.events[b].at
-		return a > b
-	})
-	return out[:]
-}
-
-files_of :: proc(c: Card_Id) -> []int {
-	out := make([dynamic]int, context.temp_allocator)
-	for f, i in db.files do if i > 0 && !f.deleted && f.card == c do append(&out, i)
-	return out[:]
-}
-
-Card_Counts :: struct {
-	done, items, comments, files: int,
-}
-
-card_counts :: proc(c: Card_Id) -> (n: Card_Counts) {
-	for it, i in db.items {
-		if i == 0 || it.deleted || it.card != c do continue
-		n.items += 1
-		if it.done do n.done += 1
-	}
-	for e, i in db.events do if i > 0 && !e.deleted && e.card == c && e.kind == .Comment do n.comments += 1
-	for f, i in db.files do if i > 0 && !f.deleted && f.card == c do n.files += 1
-	return
-}
-
-// cover_of is the image shown over a card, or "".
-cover_of :: proc(c: Card_Id) -> string {
-	f := int(card(c).cover)
-	if f <= 0 || f >= len(db.files) do return ""
-	file := db.files[f]
-	if file.deleted || file.kind != .Image do return ""
-	return file.path
-}
-
-// pos_before is a position that sorts before the index-th of positions.
-pos_before :: proc(ps: []f32, index: int) -> f32 {
-	switch {
-	case len(ps) == 0:
-		return 1
-	case index <= 0:
-		return ps[0] - 1
-	case index >= len(ps):
-		return ps[len(ps) - 1] + 1
-	}
-	return (ps[index - 1] + ps[index]) / 2
-}
-
-// Changes.
-
-new_board :: proc(title: string) -> Board_Id {
-	ps := board_positions(0)
-	append(&db.boards, Board{title = strings.clone(title), pos = pos_before(ps, len(ps))})
-	touch()
-	return Board_Id(len(db.boards) - 1)
-}
-
-@(private = "file")
-board_positions :: proc(skip: Board_Id) -> []f32 {
-	out := make([dynamic]f32, context.temp_allocator)
-	for b in boards_live() do if b != skip do append(&out, board(b).pos)
-	return out[:]
-}
-
-move_board :: proc(b: Board_Id, index: int) {
-	board(b).pos = pos_before(board_positions(b), index)
-	touch()
-}
-
-new_list :: proc(b: Board_Id, title: string) -> List_Id {
-	ps := list_positions(b, 0)
-	append(&db.lists, List{board = b, title = strings.clone(title), pos = pos_before(ps, len(ps))})
-	touch()
-	return List_Id(len(db.lists) - 1)
-}
-
-@(private = "file")
-list_positions :: proc(b: Board_Id, skip: List_Id) -> []f32 {
-	out := make([dynamic]f32, context.temp_allocator)
-	for l in lists_of(b) do if l != skip do append(&out, list(l).pos)
-	return out[:]
-}
-
-move_list :: proc(l: List_Id, index: int) {
-	list(l).pos = pos_before(list_positions(list(l).board, l), index)
-	touch()
-}
-
-new_card :: proc(l: List_Id, title: string) -> Card_Id {
-	ps := card_positions(l, 0)
-	t := now()
-	append(&db.cards, Card{list = l, title = strings.clone(title), pos = pos_before(ps, len(ps)), created = t})
-	c := Card_Id(len(db.cards) - 1)
-	activity(c, fmt.tprintf("Added to %s", untitled(list(l).title)))
-	touch()
-	return c
-}
-
-@(private = "file")
-card_positions :: proc(l: List_Id, skip: Card_Id) -> []f32 {
-	out := make([dynamic]f32, context.temp_allocator)
-	for c in cards_of(l) do if c != skip do append(&out, card(c).pos)
-	return out[:]
-}
-
-// move_card puts a card into list l before its index-th other card.
-move_card :: proc(c: Card_Id, l: List_Id, index: int) {
-	from := card(c).list
-	card(c).pos = pos_before(card_positions(l, c), index)
-	card(c).list = l
-	if from != l do activity(c, fmt.tprintf("Moved from %s to %s", untitled(list(from).title), untitled(list(l).title)))
-	touch()
-}
-
-activity :: proc(c: Card_Id, text: string) {
-	append(&db.events, Event{card = c, kind = .Activity, text = strings.clone(text), at = now()})
-	touch()
-}
-
-add_comment :: proc(c: Card_Id, text: string) {
-	append(&db.events, Event{card = c, kind = .Comment, text = strings.clone(text), at = now()})
-	touch()
-}
-
-add_item :: proc(c: Card_Id, text: string) -> int {
-	ps := make([dynamic]f32, context.temp_allocator)
-	for i in items_of(c) do append(&ps, db.items[i].pos)
-	append(&db.items, Item{card = c, text = strings.clone(text), pos = pos_before(ps[:], len(ps))})
-	touch()
-	return len(db.items) - 1
-}
-
-move_item :: proc(it: int, index: int) {
-	ps := make([dynamic]f32, context.temp_allocator)
-	for i in items_of(db.items[it].card) do if i != it do append(&ps, db.items[i].pos)
-	db.items[it].pos = pos_before(ps[:], index)
-	touch()
-}
-
-// new_label makes a label on board b in the next free slot and colour.
-new_label :: proc(b: Board_Id, name: string) -> Label_Id {
-	used: Label_Set
-	n := 0
-	for l in labels_of(b) {
-		used += {int(label(l).slot)}
-		n += 1
-	}
-	slot := 0
-	for slot < 63 && (slot in used) do slot += 1
-	tints := [?]Tint{.Sky, .Amber, .Green, .Pink, .Red, .Gray}
-	append(&db.labels, Label{board = b, slot = u8(slot), name = strings.clone(name), tint = tints[n % len(tints)]})
-	touch()
-	return Label_Id(len(db.labels) - 1)
-}
-
-delete_label :: proc(l: Label_Id) {
-	lb := label(l)
-	for &c, i in db.cards do if i > 0 && list(c.list).board == lb.board do c.labels -= {int(lb.slot)}
-	lb.deleted = true
-	touch()
-}
-
-toggle_label :: proc(c: Card_Id, l: Label_Id) {
-	s := int(label(l).slot)
-	if s in card(c).labels do card(c).labels -= {s}
-	else do card(c).labels += {s}
-	touch()
-}
-
-// Archiving and deleting.
-
-Archived_Kind :: enum u8 {
-	Board,
-	List,
-	Card,
-}
-
-Archived :: struct {
-	kind: Archived_Kind,
-	id:   i32,
-	at:   Time,
-}
-
-// archived lists what's archived, the latest first.
-archived :: proc() -> []Archived {
-	out := make([dynamic]Archived, context.temp_allocator)
-	for b, i in db.boards do if i > 0 && !b.deleted && b.archived != 0 do append(&out, Archived{.Board, i32(i), b.archived})
-	for l, i in db.lists do if i > 0 && !l.deleted && l.archived != 0 && !board(l.board).deleted do append(&out, Archived{.List, i32(i), l.archived})
-	for c, i in db.cards {
-		if i == 0 || c.deleted || c.archived == 0 do continue
-		l := list(c.list)
-		if l.deleted || board(l.board).deleted do continue
-		append(&out, Archived{.Card, i32(i), c.archived})
-	}
-	slice.sort_by(out[:], proc(a, b: Archived) -> bool {return a.at > b.at})
-	return out[:]
-}
-
-archive_board :: proc(b: Board_Id) {board(b).archived = now(); touch()}
-archive_list :: proc(l: List_Id) {list(l).archived = now(); touch()}
-archive_card :: proc(c: Card_Id) {card(c).archived = now(); touch()}
-
-restore :: proc(a: Archived) {
-	switch a.kind {
-	case .Board:
-		board(Board_Id(a.id)).archived = 0
-	case .List:
-		list(List_Id(a.id)).archived = 0
-	case .Card:
-		c := Card_Id(a.id)
-		card(c).archived = 0
-		// Its list may be archived too: it comes back with the card.
-		list(card(c).list).archived = 0
-		board(board_of(c)).archived = 0
-	}
-	touch()
-}
-
-// delete_for_good drops a row and what's in it. Text goes at once; the
-// slot stays, so indexes hold.
-delete_for_good :: proc(a: Archived) {
-	switch a.kind {
-	case .Board:
-		b := Board_Id(a.id)
-		for &l, i in db.lists do if l.board == b do drop_list(List_Id(i))
-		for &l in db.labels do if l.board == b do l.deleted = true
-		drop(&db.boards[b])
-	case .List:
-		drop_list(List_Id(a.id))
-	case .Card:
-		drop_card(Card_Id(a.id))
-	}
-	touch()
-}
-
-@(private = "file")
-drop :: proc(r: ^$T) {
-	row_free(r)
-	r.deleted = true
-}
-
-@(private = "file")
-drop_list :: proc(l: List_Id) {
-	for &c, i in db.cards do if i > 0 && c.list == l do drop_card(Card_Id(i))
-	drop(list(l))
-}
-
-@(private = "file")
-drop_card :: proc(c: Card_Id) {
-	for &it in db.items do if it.card == c do drop(&it)
-	for &e in db.events do if e.card == c do drop(&e)
-	for &f in db.files do if f.card == c do drop(&f)
-	drop(card(c))
-}
-
-// card_path is where a card is: "Work › Doing".
-card_path :: proc(c: Card_Id) -> string {
-	l := list(card(c).list)
-	return fmt.tprintf("%s › %s", untitled(board(l.board).title), untitled(l.title))
-}
-
-index_fold :: proc(s, q: string) -> int {
-	if len(q) == 0 || len(q) > len(s) do return -1
-	for i in 0 ..= len(s) - len(q) do if strings.equal_fold(s[i:i + len(q)], q) do return i
-	return -1
 }

@@ -13,7 +13,10 @@ TILE_H :: PREVIEW_H + TILE_NAME_H
 
 boards_screen :: proc() {
 	top_bar()
-	if dui.scroll(ui, {width = dui.grow(), height = dui.grow(), align = .Center, padding = {INSET, SECTION, INSET, SECTION}}) {
+	if dui.scroll(
+		ui,
+		{width = dui.grow(), height = dui.grow(), align = .Center, padding = {INSET, SECTION, INSET, SECTION}},
+	) {
 		if dui.column(ui, {width = dui.fixed(TILE_W * 3 + TILE_GAP * 2), gap = SECTION}) {
 			bs := boards_live()
 			res: dui.Reorder
@@ -125,14 +128,25 @@ board_ghost :: proc(bs: []Board_Id) {
 	held, dragging := dui.dragging(ui, dui.Reorder_Drag)
 	if !dragging || held.index < 0 || held.index >= len(bs) do return
 	preview := dui.Drag_Preview {
-		box = {dir = .Column, radius = 10, fill = CARD, border = INPUT, border_width = 1, border_above = true, clip = true},
+		box = {
+			dir = .Column,
+			radius = 10,
+			fill = CARD,
+			border = INPUT,
+			border_width = 1,
+			border_above = true,
+			clip = true,
+		},
 		lift = LIFT,
 	}
 	// Tiles are wide, so half the tilt reads the same.
 	preview.lift.transform.rotate = TILT / 2
 	if dui.drag_preview(ui, preview) {
 		tile_lists(bs[held.index])
-		if dui.row(ui, {width = dui.grow(), height = dui.fixed(TILE_NAME_H), padding = {RELATED, 0, TIGHT, 0}, align = .Center}) {
+		if dui.row(
+			ui,
+			{width = dui.grow(), height = dui.fixed(TILE_NAME_H), padding = {RELATED, 0, TIGHT, 0}, align = .Center},
+		) {
 			tile_title(bs[held.index])
 		}
 	}
@@ -190,7 +204,7 @@ name_field :: proc(b: Board_Id) {
 			},
 		) {
 			f := edit_field(fid, board(b).title, {size = 14, color = FG, w = .Medium})
-			if f.changed do set_text(&board(b).title, f.text)
+			if f.changed do set_board_title(b, f.text)
 			if f.submitted || f.cancelled || !focused(fid) do end_naming(b)
 		}
 	}
@@ -199,8 +213,7 @@ name_field :: proc(b: Board_Id) {
 @(private = "file")
 end_naming :: proc(b: Board_Id) {
 	if app.new_board == b && board(b).title == "" {
-		board(b).deleted = true
-		touch()
+		delete_board(b)
 	}
 	app.new_board, app.renaming = 0, 0
 	blur_field()
@@ -283,7 +296,10 @@ mini_list :: proc(l: List_Id) {
 archived_screen :: proc() {
 	top_bar("Archived")
 	items := archived()
-	if dui.scroll(ui, {width = dui.grow(), height = dui.grow(), align = .Center, padding = {INSET, SECTION, INSET, SECTION}}) {
+	if dui.scroll(
+		ui,
+		{width = dui.grow(), height = dui.grow(), align = .Center, padding = {INSET, SECTION, INSET, SECTION}},
+	) {
 		if len(items) == 0 {
 			txt("Nothing archived", 13.5, MUTED)
 			return

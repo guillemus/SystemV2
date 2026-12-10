@@ -1,5 +1,6 @@
 package systemv2
 
+import "app:db"
 import "core:fmt"
 import "core:hash"
 import "core:os"
@@ -25,14 +26,14 @@ ext_in :: proc(path: string, exts: []string) -> bool {
 }
 
 // attach links the file at path to card c.
-attach :: proc(c: Card_Id, raw: string) {
+attach :: proc(c: Card_Id, raw: string) -> (id: int) {
 	path := strings.trim_right(raw, "/")
 	fi, err := os.stat(path, context.temp_allocator)
 	if err != nil do return
 	f := File {
 		card  = c,
-		path  = strings.clone(path),
-		name  = strings.clone(filepath.base(path)),
+		path  = path,
+		name  = filepath.base(path),
 		added = now(),
 	}
 	switch {
@@ -50,19 +51,25 @@ attach :: proc(c: Card_Id, raw: string) {
 	case:
 		f.size = fi.size
 	}
-	append(&db.files, f)
-	if f.kind == .Video do probe_video(len(db.files) - 1)
-	touch()
+	made, err2 := db.file_create(f)
+	id = made
+	check(err2)
+	changed()
+	if f.kind == .Video && id != 0 do probe_video(id)
+	return
 }
 
 // file_meta is the line under a file's name: "Image · 1440×900 · 2h ago".
 file_meta :: proc(i: int) -> string {
-	f := &db.files[i]
+	f := file(i)
 	switch f.kind {
 	case .Image:
 		if f.w == 0 {
 			info := dui.image_info(ui, f.path)
-			if info.state == .Ready do f.w, f.h = i32(info.size.x), i32(info.size.y)
+			if info.state == .Ready {
+				f.w, f.h = i32(info.size.x), i32(info.size.y)
+				set_file_pixels(i, f.w, f.h)
+			}
 		}
 		if f.w > 0 do return fmt.tprintf("Image · %d×%d · %s", f.w, f.h, ago(f.added))
 		return fmt.tprintf("Image · %s", ago(f.added))
@@ -127,14 +134,14 @@ home_path :: proc(p: string) -> string {
 // Media are the images and videos of a card, which the viewer steps through.
 media_of :: proc(c: Card_Id) -> []int {
 	out := make([dynamic]int, context.temp_allocator)
-	for i in files_of(c) do if db.files[i].kind == .Image || db.files[i].kind == .Video do append(&out, i)
+	for i in files_of(c) do if file(i).kind == .Image || file(i).kind == .Video do append(&out, i)
 	return out[:]
 }
 
 // open_file opens a file: images and videos full size, the rest in the
 // app macOS picks.
 open_file :: proc(i: int) {
-	f := db.files[i]
+	f := file(i)
 	if f.kind == .Image || f.kind == .Video {
 		app.viewer = i
 		return
@@ -143,7 +150,7 @@ open_file :: proc(i: int) {
 }
 
 reveal :: proc(i: int) {
-	run({"open", "-R", db.files[i].path})
+	run({"open", "-R", file(i).path})
 }
 
 // run starts a command and lets it be.
@@ -165,9 +172,9 @@ run :: proc(args: []string) {
 // Video thumbnails, drawn by Quick Look into the app's folder.
 
 thumb_path :: proc(i: int) -> string {
-	f := db.files[i]
+	f := file(i)
 	h := hash.fnv32a(transmute([]u8)f.path)
-	return fmt.tprintf("%s/thumbs/%x/%s.png", app_dir(), h, filepath.base(f.path))
+	return fmt.tprintf("%s/thumbs/%x/%s.png", db.app_dir(), h, filepath.base(f.path))
 }
 
 @(private = "file")
@@ -197,9 +204,9 @@ Probe :: struct {
 
 @(private = "file")
 probe_video :: proc(i: int) {
-	f := db.files[i]
+	f := file(i)
 	h := hash.fnv32a(transmute([]u8)f.path)
-	dir := fmt.aprintf("%s/thumbs/%x", app_dir(), h)
+	dir := fmt.aprintf("%s/thumbs/%x", db.app_dir(), h)
 	os.make_directory_all(dir)
 	thread.create_and_start_with_poly_data(Probe{strings.clone(f.path), dir, i}, proc(p: Probe) {
 			_, out, errs, err := os.process_exec({command = {"mdls", "-raw", "-name", "kMDItemDurationSeconds", p.path}}, context.allocator)
@@ -244,8 +251,7 @@ probe_take :: proc() {
 	sync.guard(&probed_lock)
 	for len(probed) > 0 {
 		p := pop(&probed)
-		if p.file < len(db.files) && db.files[p.file].path == p.path do db.files[p.file].count = p.seconds
+		set_file_count(p.file, p.path, p.seconds)
 		delete(p.path)
-		db.dirty = true
 	}
 }

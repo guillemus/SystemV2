@@ -1,8 +1,8 @@
 package systemv2
 
+import "app:db"
 import "core:fmt"
 import "core:os"
-import "core:path/filepath"
 import "core:strings"
 
 // Made-up stores for development, dated from now back. "sample" is the
@@ -15,7 +15,8 @@ HOUR :: Time(3600)
 DAY :: 24 * HOUR
 
 seed :: proc(scenario: string) -> bool {
-	store_init()
+	check(db.begin())
+	defer check(db.commit())
 	switch scenario {
 	case "sample":
 		seed_sample()
@@ -27,7 +28,6 @@ seed :: proc(scenario: string) -> bool {
 	case:
 		return false
 	}
-	touch()
 	return true
 }
 
@@ -44,20 +44,21 @@ Seed_Card :: struct {
 @(private = "file")
 put_card :: proc(l: List_Id, s: Seed_Card, age: Time) -> Card_Id {
 	c := new_card(l, s.title)
-	n := card(c)
-	n.created = now() - age
-	for e in events_of(c) do db.events[e].at = n.created
-	n.body = strings.clone(s.body)
+	created := now() - age
+	check(db.card_set_created(c, created))
+	for e in events_of(c) do check(db.event_set_at(e, created))
+	changed()
+	set_card_body(c, s.body)
 	b := list(l).board
 	for name in s.labels {
 		found: Label_Id
 		for lb in labels_of(b) do if label(lb).name == name do found = lb
 		if found == 0 do found = new_label(b, name)
-		n.labels += {int(label(found).slot)}
+		toggle_label(c, found)
 	}
 	for t in s.items {
 		it := add_item(c, strings.trim_prefix(t, "x "))
-		db.items[it].done = strings.has_prefix(t, "x ")
+		set_item_done(it, strings.has_prefix(t, "x "))
 	}
 	for i in 0 ..< s.comments do comment_at(c, fmt.tprintf("Note %d on this.", i + 1), now() - Time(i + 1) * 5 * HOUR)
 	repo := repo_dir()
@@ -66,7 +67,7 @@ put_card :: proc(l: List_Id, s: Seed_Card, age: Time) -> Card_Id {
 }
 
 @(private = "file")
-SOURCES := []string{"board.odin", "card.odin", "look.odin", "model.odin", "search.odin", "db.odin"}
+SOURCES := []string{"board.odin", "card.odin", "look.odin", "model.odin", "search.odin", "main.odin"}
 
 @(private = "file")
 repo_dir :: proc() -> string {
@@ -76,25 +77,25 @@ repo_dir :: proc() -> string {
 
 @(private = "file")
 comment_at :: proc(c: Card_Id, text: string, at: Time) {
-	append(&db.events, Event{card = c, kind = .Comment, text = strings.clone(text), at = at})
+	_, err := db.event_create(c, .Comment, text, at)
+	check(err)
+	changed()
 }
 
 @(private = "file")
 activity_at :: proc(c: Card_Id, text: string, at: Time) {
-	append(&db.events, Event{card = c, kind = .Activity, text = strings.clone(text), at = at})
+	_, err := db.event_create(c, .Activity, text, at)
+	check(err)
+	changed()
 }
 
 @(private = "file")
 file_at :: proc(c: Card_Id, path, name: string, at: Time) -> int {
-	attach(c, path)
-	i := len(db.files) - 1
-	f := &db.files[i]
-	if f.card != c do return 0
-	f.added = at
-	if name != "" {
-		delete(f.name)
-		f.name = strings.clone(name)
-	}
+	i := attach(c, path)
+	if i == 0 do return 0
+	check(db.file_set_added(i, at))
+	changed()
+	if name != "" do set_file_name(i, name)
 	return i
 }
 
@@ -134,7 +135,7 @@ seed_sample :: proc() {
 		},
 		25 * DAY,
 	)
-	for e in events_of(sb) do db.events[e].text = strings.clone("Added to Next")
+	for e in events_of(sb) do set_event_text(e, "Added to Next")
 	activity_at(sb, "Moved from Next to Doing", now() - 3 * DAY)
 	comment_at(sb, "Shift and the wheel went left instead of right. Fixed.", now() - DAY - 2 * HOUR)
 	comment_at(sb, "Board one is done. Lists next, then the modal.", now() - 2 * HOUR)
@@ -148,7 +149,7 @@ seed_sample :: proc() {
 	put_card(wl[2], {title = "Feedback on the onboarding copy", labels = {"Design"}, comments = 5}, 2 * DAY)
 
 	mark := put_card(wl[3], {title = "App icon mark", labels = {"Design"}, comments = 4, files = 5}, 20 * DAY)
-	if cov := file_at(mark, fmt.tprintf("%s/assets/icon.png", repo), "icon.png", now() - 5 * DAY); cov > 0 do card(mark).cover = i32(cov)
+	if cov := file_at(mark, fmt.tprintf("%s/assets/icon.png", repo), "icon.png", now() - 5 * DAY); cov > 0 do set_card_cover(mark, cov)
 	put_card(
 		wl[3],
 		{
@@ -159,7 +160,7 @@ seed_sample :: proc() {
 		30 * DAY,
 	)
 	old := put_card(wl[3], {title = "Old landing page"}, 60 * DAY)
-	card(old).archived = now() - 4 * DAY
+	check(db.card_set_archived(old, now() - 4 * DAY))
 
 	reading := new_board("Reading")
 	rl := lists(reading, "To read", "Reading", "Done")
@@ -172,7 +173,7 @@ seed_sample :: proc() {
 	put_card(hl[0], {title = "Fix the bathroom tap", labels = {"Repair"}}, 5 * DAY)
 	put_card(hl[0], {title = "Book the boiler check"}, 3 * DAY)
 	oats := put_card(hl[0], {title = "Try the new oat recipe"}, 8 * DAY)
-	card(oats).archived = now() - 6 * DAY
+	check(db.card_set_archived(oats, now() - 6 * DAY))
 	put_card(
 		hl[1],
 		{
@@ -193,7 +194,7 @@ seed_sample :: proc() {
 	put_card(el[1], {title = "Return the lamp"}, 4 * DAY)
 	put_card(el[2], {title = "Groceries"}, 2 * DAY)
 	pass := put_card(el[2], {title = "Renew passport"}, 50 * DAY)
-	card(pass).archived = now() - 2 * DAY
+	check(db.card_set_archived(pass, now() - 2 * DAY))
 
 	trip := new_board("Bike trip")
 	tl := lists(trip, "Gear", "Route", "Bookings", "Done")
@@ -205,11 +206,12 @@ seed_sample :: proc() {
 
 	last := new_board("Bike trip 2025")
 	put_card(new_list(last, "Done"), {title = "Pyrenees loop"}, 300 * DAY)
-	board(last).archived = now() - 3 * DAY
+	check(db.board_set_archived(last, now() - 3 * DAY))
+	changed()
 
 	// Label colours as in the designs.
 	tint :: proc(b: Board_Id, name: string, t: Tint) {
-		for l in labels_of(b) do if label(l).name == name do label(l).tint = t
+		for l in labels_of(b) do if label(l).name == name do set_label_tint(l, t)
 	}
 	tint(work, "Feature", .Sky)
 	tint(work, "Design", .Gray)
@@ -224,8 +226,8 @@ seed_sample :: proc() {
 	tint(trip, "Route", .Sky)
 	tint(trip, "Booked", .Amber)
 
-	card(sb).opened = now() - HOUR
-	_ = filepath.base
+	check(db.card_set_opened(sb, now() - HOUR))
+	changed()
 }
 
 // Thousands of cards, for timing and for scrolling far.

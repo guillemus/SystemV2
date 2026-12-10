@@ -5,7 +5,8 @@ odin = "dev-2026-12"
 # SV2_SEED fills an empty one, SV2_NOW pins the date, SV2_SIZE fixes the window (WxH).
 [env]
 # dui, the UI library, checked out next to this repo.
-LIBS = "-collection:libs={{config_root}}/../dui/build/dist"
+# dsql, the SQLite layer, is checked out next to it; build: holds the SQLite it links.
+LIBS = "-collection:libs={{config_root}}/../dui/build/dist -collection:dsql={{config_root}}/../dsql -collection:app={{config_root}}/src -collection:build={{config_root}}/build -define:DSQL_SQLITE_LIB=build:libsqlite3.a"
 
 [tasks."dui:sync"]
 description = "Pull the latest dui next to this repo and rebuild its dist"
@@ -36,22 +37,22 @@ run = [
 [tasks.build]
 description = "Build the optimized app, which is also the CLI, into build/systemv2"
 depends = ["build:sqlite"]
-run = 'odin build src -out:build/systemv2 -o:speed "$LIBS"'
+run = 'odin build src -out:build/systemv2 -o:speed $LIBS'
 
 [tasks."build:fast"]
 description = "Build optimized but in separate modules into build/systemv2-fast: quicker to build, a bit slower to run"
 depends = ["build:sqlite"]
-run = 'odin build src -out:build/systemv2-fast -o:speed -use-separate-modules "$LIBS"'
+run = 'odin build src -out:build/systemv2-fast -o:speed -use-separate-modules $LIBS'
 
 [tasks."build:dev"]
 description = "Build unoptimized into build/systemv2-dev"
 depends = ["build:sqlite"]
-run = 'odin build src -out:build/systemv2-dev -o:none -debug "$LIBS"'
+run = 'odin build src -out:build/systemv2-dev -o:none -debug $LIBS'
 
 [tasks."build:test"]
 description = "Build unoptimized with dui's test harness into build/systemv2-test"
 depends = ["build:sqlite"]
-run = 'odin build src -out:build/systemv2-test -o:none -define:DUI_TEST=true "$LIBS"'
+run = 'odin build src -out:build/systemv2-test -o:none -define:DUI_TEST=true $LIBS'
 
 [tasks."build:icon"]
 description = "Render assets/icon.svg into assets/icon.png and assets/icon.icns"
@@ -85,7 +86,7 @@ run = "./build/systemv2"
 
 [tasks.check]
 description = "Type-check without building"
-run = 'odin check src -vet "$LIBS"'
+run = 'odin check src -vet $LIBS'
 
 [tasks."test:shots"]
 description = "Save a screenshot of each screen into build/shots, hidden"
@@ -110,6 +111,11 @@ mkdir -p ~/.local/bin
 ln -sf "$PWD/build/systemv2" ~/.local/bin/systemv2
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "add ~/.local/bin to your PATH" ;; esac
 """
+
+[tasks.test]
+description = "Run the db tests"
+depends = ["build:sqlite"]
+run = 'odin test src/db -out:build/db-test -define:ODIN_TEST_THREADS=1 $LIBS'
 
 [tasks.format]
 description = "Format the Odin sources"

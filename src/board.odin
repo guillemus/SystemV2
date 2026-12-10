@@ -15,7 +15,7 @@ TILT :: 0.07
 
 board_screen :: proc() {
 	b := app.board
-	if board(b).deleted || board(b).archived != 0 {
+	if board_gone(b) {
 		go_boards()
 		return
 	}
@@ -157,7 +157,7 @@ card_ghost :: proc() {
 
 // How a dragged card, list or board rises under the pointer.
 LIFT :: dui.Look {
-	shadow    = {color = {0, 0, 0, 160}, offset = {0, 12}, blur = 28},
+	shadow = {color = {0, 0, 0, 160}, offset = {0, 12}, blur = 28},
 	translate = {0, -3},
 	transform = {rotate = TILT},
 }
@@ -170,7 +170,16 @@ list_ghost :: proc(lists: []List_Id) {
 	if !dragging || held.index < 0 || held.index >= len(lists) do return
 	l := lists[held.index]
 	preview := dui.Drag_Preview {
-		box = {dir = .Column, padding = dui.all(TIGHT), gap = TIGHT, radius = 12, fill = MUTED_BG, border = BORDER, border_width = 1, clip = true},
+		box = {
+			dir = .Column,
+			padding = dui.all(TIGHT),
+			gap = TIGHT,
+			radius = 12,
+			fill = MUTED_BG,
+			border = BORDER,
+			border_width = 1,
+			clip = true,
+		},
 		lift = LIFT,
 	}
 	if dui.drag_preview(ui, preview) {
@@ -216,19 +225,19 @@ list_column :: proc(l: List_Id, max_h: f32) {
 	}
 
 	if dui.column(
-	ui,
-	{
-		width        = dui.grow(),
-		height       = dui.fit(0, max_h),
-		padding      = dui.all(TIGHT),
-		gap          = TIGHT,
-		radius       = 12,
-		fill         = MUTED_BG,
-		border       = target >= 0 ? RING : BORDER,
-		border_width = target >= 0 ? 1.5 : 1,
-		clip         = true,
-		transition   = SLIDE,
-	},
+		ui,
+		{
+			width = dui.grow(),
+			height = dui.fit(0, max_h),
+			padding = dui.all(TIGHT),
+			gap = TIGHT,
+			radius = 12,
+			fill = MUTED_BG,
+			border = target >= 0 ? RING : BORDER,
+			border_width = target >= 0 ? 1.5 : 1,
+			clip = true,
+			transition = SLIDE,
+		},
 	) {
 		list_head(l)
 		if dui.scroll(ui, {width = dui.grow(), height = dui.fit(0, max_h - 100), gap = TIGHT, key = u64(l)}) {
@@ -255,11 +264,18 @@ list_head :: proc(l: List_Id) {
 	fid := id("list-name", int(l))
 	if dui.row(
 		ui,
-		{width = dui.grow(), height = dui.fixed(30), padding = {RELATED, 0, 0, 0}, gap = TIGHT, align = .Center, cursor = .Grab},
+		{
+			width = dui.grow(),
+			height = dui.fixed(30),
+			padding = {RELATED, 0, 0, 0},
+			gap = TIGHT,
+			align = .Center,
+			cursor = .Grab,
+		},
 	) {
 		if app.list_rename == l {
 			f := edit_field(fid, n.title, {size = 13.5, color = FG, w = .Semibold})
-			if f.changed do set_text(&n.title, f.text)
+			if f.changed do set_list_title(l, f.text)
 			if f.submitted || f.cancelled || !focused(fid) {
 				app.list_rename = 0
 				blur_field()
@@ -387,7 +403,14 @@ composer :: proc(fid: Id, verb: string) -> (add, cancel: bool) {
 	if dui.column(ui, {width = dui.grow(), gap = TIGHT}) {
 		if dui.box(
 			ui,
-			{width = dui.grow(), padding = {RELATED, TIGHT, RELATED, TIGHT}, radius = 8, fill = CARD, border = RING, border_width = 1},
+			{
+				width = dui.grow(),
+				padding = {RELATED, TIGHT, RELATED, TIGHT},
+				radius = 8,
+				fill = CARD,
+				border = RING,
+				border_width = 1,
+			},
 		) {
 			f := edit_field(fid, app.draft, {size = 14, color = FG, lh = 1.35})
 			if f.changed do set_ui(&app.draft, f.text)

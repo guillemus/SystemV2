@@ -1,5 +1,6 @@
 package systemv2
 
+import "app:db"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
@@ -130,7 +131,10 @@ search_palette :: proc() {
 			}
 			return
 		}
-		if dui.scroll(ui, {width = dui.grow(), height = dui.fit(0, ui.size.y - 260), padding = {TIGHT, 0, TIGHT, TIGHT}}) {
+		if dui.scroll(
+			ui,
+			{width = dui.grow(), height = dui.fit(0, ui.size.y - 260), padding = {TIGHT, 0, TIGHT, TIGHT}},
+		) {
 			at := 0
 			for g in found.groups {
 				section_label(g.name)
@@ -195,14 +199,6 @@ add :: proc(h: Hit) {
 }
 
 @(private = "file")
-live_card :: proc(c: Card_Id) -> bool {
-	n := card(c)
-	if n.deleted || n.archived != 0 do return false
-	l := list(n.list)
-	return !l.deleted && l.archived == 0 && !board(l.board).deleted && board(l.board).archived == 0
-}
-
-@(private = "file")
 card_hit :: proc(c: Card_Id) -> Hit {
 	ls := card_labels(c)
 	return {
@@ -221,12 +217,12 @@ find :: proc(q: string) {
 	clear(&found.groups)
 
 	if q == "" {
-		recent := make([dynamic]Card_Id, context.temp_allocator)
-		for c, i in db.cards do if i > 0 && c.opened != 0 && live_card(Card_Id(i)) do append(&recent, Card_Id(i))
-		slice.sort_by(recent[:], proc(a, b: Card_Id) -> bool {return card(a).opened > card(b).opened})
+		recent := make([dynamic]db.Card_Text, context.temp_allocator)
+		for c in texts().cards do if c.opened != 0 && !c.archived do append(&recent, c)
+		slice.sort_by(recent[:], proc(a, b: db.Card_Text) -> bool {return a.opened > b.opened})
 		if len(recent) > 0 {
 			group("Recent")
-			for c in recent[:min(len(recent), 3)] do add(card_hit(c))
+			for c in recent[:min(len(recent), 3)] do add(card_hit(c.id))
 		}
 		bs := boards_live()
 		if len(bs) > 0 {
@@ -240,10 +236,10 @@ find :: proc(q: string) {
 	// description does.
 	cards := make([dynamic]Card_Id, context.temp_allocator)
 	for pass in 0 ..< 2 {
-		for c, i in db.cards {
-			if i == 0 || !live_card(Card_Id(i)) do continue
+		for c in texts().cards {
+			if c.archived do continue
 			in_title := index_fold(c.title, q) >= 0
-			if (pass == 0 && in_title) || (pass == 1 && !in_title && index_fold(c.body, q) >= 0) do append(&cards, Card_Id(i))
+			if (pass == 0 && in_title) || (pass == 1 && !in_title && index_fold(c.body, q) >= 0) do append(&cards, c.id)
 		}
 	}
 	if len(cards) > 0 {
@@ -251,15 +247,12 @@ find :: proc(q: string) {
 		for c in cards[:min(len(cards), 8)] do add(card_hit(c))
 	}
 
-	comments := make([dynamic]int, context.temp_allocator)
-	for e, i in db.events {
-		if i > 0 && !e.deleted && e.kind == .Comment && live_card(e.card) && index_fold(e.text, q) >= 0 do append(&comments, i)
-	}
-	slice.sort_by(comments[:], proc(a, b: int) -> bool {return db.events[a].at > db.events[b].at})
+	comments := make([dynamic]db.Comment_Text, context.temp_allocator)
+	for e in texts().comments do if !e.archived && index_fold(e.text, q) >= 0 do append(&comments, e)
+	slice.sort_by(comments[:], proc(a, b: db.Comment_Text) -> bool {return a.at > b.at})
 	if len(comments) > 0 {
 		group("Comments")
-		for e in comments[:min(len(comments), 5)] {
-			ev := db.events[e]
+		for ev in comments[:min(len(comments), 5)] {
 			add(
 				{
 					kind = .Comment,
@@ -272,12 +265,11 @@ find :: proc(q: string) {
 		}
 	}
 
-	files := make([dynamic]int, context.temp_allocator)
-	for f, i in db.files do if i > 0 && !f.deleted && live_card(f.card) && index_fold(f.name, q) >= 0 do append(&files, i)
+	files := make([dynamic]db.File_Text, context.temp_allocator)
+	for f in texts().files do if !f.archived && index_fold(f.name, q) >= 0 do append(&files, f)
 	if len(files) > 0 {
 		group("Attachments")
-		for i in files[:min(len(files), 5)] {
-			f := db.files[i]
+		for f in files[:min(len(files), 5)] {
 			add(
 				{
 					kind = .File,

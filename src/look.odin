@@ -48,15 +48,6 @@ SHEET_SHADOW :: dui.Shadow {
 	blur   = 80,
 }
 
-Tint :: enum u8 {
-	Gray,
-	Amber,
-	Sky,
-	Green,
-	Pink,
-	Red,
-}
-
 TINTS := [Tint]Color {
 	.Gray  = {0xa3, 0xa3, 0xa3, 255},
 	.Amber = {0xf5, 0xa5, 0x24, 255},

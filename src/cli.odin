@@ -1,5 +1,6 @@
 package systemv2
 
+import "app:db"
 import "core:fmt"
 import "core:hash"
 import "core:os"
@@ -202,15 +203,12 @@ cli_main :: proc(args: []string) -> int {
 		cli_print(out, code)
 		return code
 	}
-	if !db_open(cli = true) {
+	if !store_open(cli = true) {
 		fmt.eprintln("systemv2: the store is locked: the app has it open but doesn't answer on", socket_path())
 		return 1
 	}
 	out, code := cli_run(args, input)
-	if !db_save() {
-		fmt.eprintln("systemv2: couldn't save:", sqlite3_errmsg(sql))
-		return 1
-	}
+	db.close()
 	cli_print(out, code)
 	return code
 }
@@ -221,7 +219,7 @@ cli_print :: proc(out: string, code: int) {
 	else do fmt.eprint(out)
 }
 
-// cli_run runs one command on the loaded store and says what it printed,
+// cli_run runs one command on the open store and says what it printed,
 // heap allocated, and its exit code.
 cli_run :: proc(args: []string, input: string) -> (string, int) {
 	cli = {}
@@ -233,9 +231,17 @@ cli_run :: proc(args: []string, input: string) -> (string, int) {
 	cli.json = "json" in cli.opts
 	if len(cli.pos) == 0 {
 		say(CLI_HELP)
-		return strings.to_string(cli.out), 0
+	} else {
+		dispatch()
 	}
+	return strings.to_string(cli.out), cli.code
+}
+
+@(private = "file")
+dispatch :: proc() {
 	cmd, rest := cli.pos[0], cli.pos[1:]
+	db_failed()
+	defer if db_failed() do fail("database: %s", db.error_message())
 	switch cmd {
 	case "help":
 		say(CLI_HELP)
@@ -264,7 +270,6 @@ cli_run :: proc(args: []string, input: string) -> (string, int) {
 	case:
 		usage("no command %q; see systemv2 --help", cmd)
 	}
-	return strings.to_string(cli.out), cli.code
 }
 
 @(private = "file")
@@ -355,23 +360,6 @@ Ref_Kinds :: bit_set[enum {
 	Card,
 }]
 
-@(private = "file")
-live_board :: proc(b: Board_Id) -> bool {return int(b) > 0 && int(b) < len(db.boards) && !board(b).deleted}
-@(private = "file")
-live_list :: proc(l: List_Id) -> bool {return(
-		int(l) > 0 &&
-		int(l) < len(db.lists) &&
-		!list(l).deleted &&
-		!board(list(l).board).deleted \
-	)}
-@(private = "file")
-live_card :: proc(c: Card_Id) -> bool {return(
-		int(c) > 0 &&
-		int(c) < len(db.cards) &&
-		!card(c).deleted &&
-		live_list(card(c).list) \
-	)}
-
 // resolve finds the one row of kinds a ref means, or says why not.
 @(private = "file")
 resolve :: proc(ref: string, kinds: Ref_Kinds) -> Ref {
@@ -382,11 +370,11 @@ resolve :: proc(ref: string, kinds: Ref_Kinds) -> Ref {
 		if prefix == 'b' || prefix == 'l' || prefix == 'c' do num = s[1:]
 		if n, ok := strconv.parse_int(num); ok && len(num) > 0 {
 			switch {
-			case prefix == 'b' && .Board in kinds && live_board(Board_Id(n)):
+			case prefix == 'b' && .Board in kinds && board(Board_Id(n)).id != 0:
 				return Board_Id(n)
-			case prefix == 'l' && .List in kinds && live_list(List_Id(n)):
+			case prefix == 'l' && .List in kinds && list(List_Id(n)).id != 0:
 				return List_Id(n)
-			case (prefix == 'c' || num == s) && .Card in kinds && live_card(Card_Id(n)):
+			case (prefix == 'c' || num == s) && .Card in kinds && card(Card_Id(n)).id != 0:
 				return Card_Id(n)
 			}
 			fail("no %s %s", kinds_name(kinds), ref)
@@ -399,9 +387,17 @@ resolve :: proc(ref: string, kinds: Ref_Kinds) -> Ref {
 		if strings.equal_fold(title, q) do append(exact, r)
 		else if index_fold(title, q) >= 0 do append(part, r)
 	}
-	if .Board in kinds do for b, i in db.boards do if i > 0 && !b.deleted do match(b.title, s, Board_Id(i), &exact, &part)
-	if .List in kinds do for l, i in db.lists do if live_list(List_Id(i)) do match(l.title, s, List_Id(i), &exact, &part)
-	if .Card in kinds do for c, i in db.cards do if live_card(Card_Id(i)) do match(c.title, s, Card_Id(i), &exact, &part)
+	if .Board in kinds {
+		titles, err := db.board_titles(context.temp_allocator)
+		check(err)
+		for t in titles do match(t.title, s, t.id, &exact, &part)
+	}
+	if .List in kinds {
+		titles, err := db.list_titles(context.temp_allocator)
+		check(err)
+		for t in titles do match(t.title, s, t.id, &exact, &part)
+	}
+	if .Card in kinds do for c in texts().cards do match(c.title, s, c.id, &exact, &part)
 	found := len(exact) > 0 ? exact[:] : part[:]
 	if len(found) == 1 do return found[0]
 	if len(found) == 0 {
@@ -606,8 +602,8 @@ cmd_show :: proc(c: Card_Id) {
 		for it, i in items_of(c) {
 			if i > 0 do strings.write_byte(b, ',')
 			strings.write_string(b, `{"text":`)
-			jstr(b, db.items[it].text)
-			fmt.sbprintf(b, `,"done":%v}}`, db.items[it].done)
+			jstr(b, item(it).text)
+			fmt.sbprintf(b, `,"done":%v}}`, item(it).done)
 		}
 		strings.write_byte(b, ']')
 		jkey(b, "attachments")
@@ -615,16 +611,16 @@ cmd_show :: proc(c: Card_Id) {
 		for f, i in files_of(c) {
 			if i > 0 do strings.write_byte(b, ',')
 			strings.write_string(b, `{"name":`)
-			jstr(b, db.files[f].name)
+			jstr(b, file(f).name)
 			jkey(b, "path")
-			jstr(b, db.files[f].path)
+			jstr(b, file(f).path)
 			strings.write_byte(b, '}')
 		}
 		strings.write_byte(b, ']')
 		jkey(b, "events")
 		strings.write_byte(b, '[')
 		for e, i in events_of(c) {
-			ev := db.events[e]
+			ev := event(e)
 			if i > 0 do strings.write_byte(b, ',')
 			fmt.sbprintf(b, `{{"kind":"%s","at":%d,"text":`, ev.kind == .Comment ? "comment" : "activity", ev.at)
 			jstr(b, ev.text)
@@ -643,16 +639,16 @@ cmd_show :: proc(c: Card_Id) {
 	if n.body != "" do line("\n%s", n.body)
 	if items := items_of(c); len(items) > 0 {
 		line("\nChecklist")
-		for it, i in items do line("  %d [%s] %s", i + 1, db.items[it].done ? "x" : " ", db.items[it].text)
+		for it, i in items do line("  %d [%s] %s", i + 1, item(it).done ? "x" : " ", item(it).text)
 	}
 	if files := files_of(c); len(files) > 0 {
 		line("\nFiles")
-		for f in files do line("  %s  %s", db.files[f].name, db.files[f].path)
+		for f in files do line("  %s  %s", file(f).name, file(f).path)
 	}
 	if events := events_of(c); len(events) > 0 {
 		line("\nComments and activity")
 		for e in events {
-			ev := db.events[e]
+			ev := event(e)
 			line("  %s  %s%s", ago(ev.at), ev.kind == .Activity ? "· " : "", ev.text)
 		}
 	}
@@ -661,14 +657,11 @@ cmd_show :: proc(c: Card_Id) {
 @(private = "file")
 cmd_search :: proc(q: string) {
 	hits := make([dynamic]Card_Id, context.temp_allocator)
-	for c, i in db.cards {
-		if !live_card(Card_Id(i)) do continue
-		if index_fold(c.title, q) >= 0 || index_fold(c.body, q) >= 0 do append(&hits, Card_Id(i))
-	}
-	comments := make([dynamic]int, context.temp_allocator)
-	for e, i in db.events do if i > 0 && !e.deleted && e.kind == .Comment && live_card(e.card) && index_fold(e.text, q) >= 0 do append(&comments, i)
-	files := make([dynamic]int, context.temp_allocator)
-	for f, i in db.files do if i > 0 && !f.deleted && live_card(f.card) && index_fold(f.name, q) >= 0 do append(&files, i)
+	for c in texts().cards do if index_fold(c.title, q) >= 0 || index_fold(c.body, q) >= 0 do append(&hits, c.id)
+	comments := make([dynamic]db.Comment_Text, context.temp_allocator)
+	for e in texts().comments do if index_fold(e.text, q) >= 0 do append(&comments, e)
+	files := make([dynamic]db.File_Text, context.temp_allocator)
+	for f in texts().files do if index_fold(f.name, q) >= 0 do append(&files, f)
 	if cli.json {
 		b := &cli.out
 		strings.write_string(b, `{"cards":[`)
@@ -679,23 +672,23 @@ cmd_search :: proc(q: string) {
 		strings.write_string(b, `],"comments":[`)
 		for e, i in comments {
 			if i > 0 do strings.write_byte(b, ',')
-			fmt.sbprintf(b, `{{"card":"c%d","text":`, db.events[e].card)
-			jstr(b, db.events[e].text)
+			fmt.sbprintf(b, `{{"card":"c%d","text":`, e.card)
+			jstr(b, e.text)
 			strings.write_byte(b, '}')
 		}
 		strings.write_string(b, `],"files":[`)
 		for f, i in files {
 			if i > 0 do strings.write_byte(b, ',')
-			fmt.sbprintf(b, `{{"card":"c%d","name":`, db.files[f].card)
-			jstr(b, db.files[f].name)
+			fmt.sbprintf(b, `{{"card":"c%d","name":`, f.card)
+			jstr(b, f.name)
 			strings.write_byte(b, '}')
 		}
 		strings.write_string(b, "]}\n")
 		return
 	}
 	for c in hits do line("c%d  %s  (%s)", c, untitled(card(c).title), card_path(c))
-	for e in comments do line("c%d  “%s”  (on %s)", db.events[e].card, db.events[e].text, untitled(card(db.events[e].card).title))
-	for f in files do line("c%d  %s  (file on %s)", db.files[f].card, db.files[f].name, untitled(card(db.files[f].card).title))
+	for e in comments do line("c%d  “%s”  (on %s)", e.card, e.text, untitled(card(e.card).title))
+	for f in files do line("c%d  %s  (file on %s)", f.card, f.name, untitled(card(f.card).title))
 	if len(hits) + len(comments) + len(files) == 0 {
 		fail("nothing matches %q", q)
 	}
@@ -722,7 +715,7 @@ cmd_add :: proc(rest: []string) {
 		if !need(rest[1:], 2, "add card LIST TITLE") do return
 		if l, ok := resolve(rest[1], {.List}).(List_Id); ok {
 			c := new_card(l, text(rest[2:]))
-			if body, has := cli.opts["body"]; has do set_text(&card(c).body, body)
+			if body, has := cli.opts["body"]; has do set_card_body(c, body)
 			done(ref_name(c))
 		}
 	case "item":
@@ -754,12 +747,12 @@ cmd_edit :: proc(ref: string) {
 	}
 	switch v in r {
 	case Board_Id:
-		if has_title do set_text(&board(v).title, title)
+		if has_title do set_board_title(v, title)
 	case List_Id:
-		if has_title do set_text(&list(v).title, title)
+		if has_title do set_list_title(v, title)
 	case Card_Id:
-		if has_title do set_text(&card(v).title, title)
-		if has_body do set_text(&card(v).body, body)
+		if has_title do set_card_title(v, title)
+		if has_body do set_card_body(v, body)
 	}
 	if has_body {
 		if _, is_card := r.(Card_Id); !is_card do fail("only cards have a description")
@@ -783,8 +776,7 @@ cmd_check :: proc(ref, nth: string, done: bool) {
 		fail("%s has %d checklist items", ref_name(c), len(items))
 		return
 	}
-	db.items[items[n - 1]].done = done
-	touch()
+	set_item_done(items[n - 1], done)
 }
 
 @(private = "file")
@@ -802,7 +794,7 @@ cmd_label :: proc(ref: string, names: []string, on: bool) {
 			}
 			found = new_label(b, name)
 		}
-		if (int(label(found).slot) in card(c).labels) != on do toggle_label(c, found)
+		if (int(label(found).slot) in label_set(c)) != on do toggle_label(c, found)
 	}
 }
 
@@ -840,59 +832,35 @@ cmd_archive :: proc(refs: []string, archive: bool) {
 
 @(private = "file")
 cmd_sql :: proc(q: string) {
-	if !db_save() {
-		fail("couldn't save first: %s", sqlite3_errmsg(sql))
+	table, problem := db.query_read(q, context.temp_allocator)
+	if problem != "" {
+		fail("%s", problem)
 		return
 	}
-	exec("PRAGMA query_only = 1")
-	defer exec("PRAGMA query_only = 0")
-	st: ^Stmt
-	if sqlite3_prepare_v2(sql, strings.clone_to_cstring(q, context.temp_allocator), -1, &st, nil) != SQLITE_OK {
-		fail("%s", sqlite3_errmsg(sql))
-		return
-	}
-	defer sqlite3_finalize(st)
-	cols := int(sqlite3_column_count(st))
 	b := &cli.out
 	if cli.json do strings.write_byte(b, '[')
-	else {
-		for i in 0 ..< cols {
-			if i > 0 do strings.write_byte(b, '\t')
-			strings.write_string(b, string(sqlite3_column_name(st, i32(i))))
-		}
-		if cols > 0 do strings.write_byte(b, '\n')
-	}
-	rows := 0
-	for {
-		rc := sqlite3_step(st)
-		if rc == SQLITE_DONE do break
-		if rc != SQLITE_ROW {
-			fail("%s", sqlite3_errmsg(sql))
-			return
-		}
+	else if len(table.columns) > 0 do line("%s", strings.join(table.columns, "\t", context.temp_allocator))
+	for row, n in table.rows {
 		if cli.json {
-			if rows > 0 do strings.write_byte(b, ',')
+			if n > 0 do strings.write_byte(b, ',')
 			strings.write_byte(b, '{')
 		}
-		for i in 0 ..< cols {
-			c := i32(i)
-			if cli.json do jkey(b, string(sqlite3_column_name(st, c)), i == 0)
+		for value, i in row {
+			if cli.json do jkey(b, table.columns[i], i == 0)
 			else if i > 0 do strings.write_byte(b, '\t')
-			switch sqlite3_column_type(st, c) {
-			case SQLITE_NULL:
+			switch v in value {
+			case nil:
 				strings.write_string(b, cli.json ? "null" : "")
-			case SQLITE_INTEGER:
-				fmt.sbprintf(b, "%d", sqlite3_column_int64(st, c))
-			case SQLITE_FLOAT:
-				fmt.sbprintf(b, "%v", sqlite3_column_double(st, c))
-			case:
-				s := string(sqlite3_column_text(st, c))
-				if cli.json do jstr(b, s)
-				else do strings.write_string(b, s)
+			case i64:
+				fmt.sbprintf(b, "%d", v)
+			case f64:
+				fmt.sbprintf(b, "%v", v)
+			case string:
+				if cli.json do jstr(b, v)
+				else do strings.write_string(b, v)
 			}
 		}
 		strings.write_byte(b, cli.json ? '}' : '\n')
-		rows += 1
 	}
 	if cli.json do strings.write_string(b, "]\n")
 }
@@ -902,7 +870,7 @@ cmd_sql :: proc(q: string) {
 // answers "code\n" and what the command printed.
 
 socket_path :: proc() -> string {
-	path := db_path()
+	path := db.path()
 	if path == ":memory:" do return ""
 	if !strings.has_prefix(path, "/") {
 		cwd, _ := os.get_working_directory(context.temp_allocator)
@@ -1079,8 +1047,8 @@ read_chunk_count :: proc(data: ^[]u8) -> (n: int, ok: bool) {
 	return n, true
 }
 
-// cli_serve_frame runs a command that came in, between frames, and saves
-// at once so what it changed is on disk when it answers.
+// cli_serve_frame runs a command that came in, between frames, as an undo
+// step of its own.
 cli_serve_frame :: proc() {
 	if !serve.on do return
 	sync.mutex_lock(&serve.lock)
@@ -1088,13 +1056,10 @@ cli_serve_frame :: proc() {
 	serve.pending = false
 	sync.mutex_unlock(&serve.lock)
 	if !pending do return
+	history_commit()
 	out, code := cli_run(serve.args, serve.input)
-	if !db_save() {
-		code = 1
-		serve.reply = fmt.aprintf("1\n%ssystemv2: couldn't save: %s\n", out, sqlite3_errmsg(sql))
-	} else {
-		serve.reply = fmt.aprintf("%d\n%s", code, out)
-	}
+	history_commit(typing = false)
+	serve.reply = fmt.aprintf("%d\n%s", code, out)
 	delete(out)
 	sync.sema_post(&serve.done)
 }
@@ -1119,7 +1084,7 @@ cli_seed :: proc(args: []string) -> int {
 		fmt.eprintfln("systemv2: no scenario %q, one of %v", name, SCENARIOS)
 		return 2
 	}
-	path := db_path()
+	path := db.path()
 	if os.get_env("SV2_DB", context.temp_allocator) == "" && !force {
 		fmt.eprintfln("systemv2: %s is your real store; set SV2_DB to seed another, or pass --force", path)
 		return 1
@@ -1134,10 +1099,15 @@ cli_seed :: proc(args: []string) -> int {
 	if path != ":memory:" do for suffix in ([]string{"", "-journal", "-wal", "-shm"}) {
 		os.remove(strings.concatenate({path, suffix}, context.temp_allocator))
 	}
-	db_open()
+	if err := db.open(); err != nil {
+		fmt.eprintfln("systemv2: can't open %s: %v", path, err)
+		return 1
+	}
+	defer db.close()
 	seed(name)
-	db_save()
-	fmt.printfln("seeded %s with %q: %d boards, %d cards", path, name, len(db.boards) - 1, len(db.cards) - 1)
+	if db_failed() do return 1
+	boards, _ := db.board_titles(context.temp_allocator)
+	fmt.printfln("seeded %s with %q: %d boards, %d cards", path, name, len(boards), len(texts().cards))
 	return 0
 }
 
