@@ -51,18 +51,27 @@ func cardSheet() {
 }
 
 func sheet(c CardID) {
+	scrimStyles := s.Of(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill),
+		s.Background(s.RGBA(0, 0, 0, 178.0/255)), s.LineHeight(1.3), s.TextColor(fg), scrimMotion,
+	)
+	scrollStyles := s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Padding(section, 0))
+	panelStyles := s.Of(
+		s.Width(sheetWidth), s.NoShrink(true), s.Radius(14), s.Overflow(s.Clip),
+		s.Background(popoverBG), s.BorderWidth(1), s.BorderColor(borderColor),
+		s.Shadow(sheetShadow), sheetMotion,
+	)
+
 	dropping := ui.NewSignal(false)
 	// Not a modal: that would keep focus from the label picker and keys like ⌘K; the scrim
 	// already keeps the board out of reach.
-	scrim := ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill),
-		s.Background(s.RGBA(0, 0, 0, 178.0/255)), s.LineHeight(1.3), s.TextColor(fg), scrimMotion).
+	scrim := ui.Box().Style(scrimStyles).
 		Label("Close card").OnClick(closeCard).
 		OnFileDragOver(dropping.Set).
 		OnFileDrop(func(paths []string) { attachFiles(c, paths) })
 	scrim.Children(func() {
-		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Padding(section, 0)).Children(func() {
-			panel := ui.Column().Style(s.Width(sheetWidth), s.NoShrink(true), s.Radius(14), s.Overflow(s.Clip),
-				s.Background(popoverBG), s.BorderWidth(1), s.BorderColor(borderColor), s.Shadow(sheetShadow), sheetMotion).
+		ui.ScrollView().Style(scrollStyles).Children(func() {
+			panel := ui.Column().Style(panelStyles).
 				Role(ui.RoleDialog).Label(func() string { return "Card " + untitled(card(c).Title) })
 			// Otherwise a click on a blank spot falls through to the scrim.
 			panel.OnClick(func() { blur() })
@@ -85,12 +94,22 @@ func sheet(c CardID) {
 }
 
 func dropOverlay() {
-	ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Top(section), s.Bottom(section), s.Left(0), s.Right(0),
-		s.Align(s.Center)).Children(func() {
-		ui.Column().Style(s.Width(sheetWidth), s.Grow(1), centered, s.Radius(14), s.Background(s.RGBA(10, 10, 10, 210.0/255)),
-			s.BorderWidth(2), s.BorderColor(fg), s.BorderStyle(s.Dashed)).Children(func() {
-			ui.Row().Style(s.Padding(tight, related), s.Gap(tight), s.Align(s.Center), s.Radius(8), s.Background(popoverBG),
-				s.BorderWidth(1), s.BorderColor(inputColor)).Children(func() {
+	overlayStyles := s.Of(
+		s.Position(s.Absolute), s.Top(section), s.Bottom(section), s.Left(0), s.Right(0),
+		s.Align(s.Center),
+	)
+	frameStyles := s.Of(
+		s.Width(sheetWidth), s.Grow(1), centered, s.Radius(14), s.Background(s.RGBA(10, 10, 10, 210.0/255)),
+		s.BorderWidth(2), s.BorderColor(fg), s.BorderStyle(s.Dashed),
+	)
+	chipStyles := s.Of(
+		s.Padding(tight, related), s.Gap(tight), s.Align(s.Center), s.Radius(8),
+		s.Background(popoverBG), s.BorderWidth(1), s.BorderColor(inputColor),
+	)
+
+	ui.Box().PassThrough(true).Style(overlayStyles).Children(func() {
+		ui.Column().Style(frameStyles).Children(func() {
+			ui.Row().Style(chipStyles).Children(func() {
 				icon(iconClip, 16)
 				ui.Text("Drop to attach").Style(s.FontSize(15), s.FontWeight(s.Medium))
 			})
@@ -99,11 +118,15 @@ func dropOverlay() {
 }
 
 func sheetCover(c CardID) {
+	coverStyles := s.Of(
+		s.Width(s.Fill), s.Height(coverHeight), s.Radius(8),
+		s.Background(secondaryBG), s.Overflow(s.Clip), clickable,
+	)
+
 	ui.Show(func() bool { return card(c).CoverPath != "" }, func() {
 		// Inset, as only all four corners can be rounded.
 		ui.Box().Style(s.Width(s.Fill), s.Padding(tight, tight, 0)).Children(func() {
-			ui.Box().Style(s.Width(s.Fill), s.Height(coverHeight), s.Radius(8), s.Background(secondaryBG), s.Overflow(s.Clip),
-				clickable).Role(ui.RoleButton).Label("Preview cover").
+			ui.Box().Style(coverStyles).Role(ui.RoleButton).Label("Preview cover").
 				OnClick(func() { openFile(card(c).Cover) }).
 				Children(func() {
 					ui.Image(func() ui.ImageSource { return bitmap(card(c).CoverPath, 1440) }).Fit(ui.Contain).
@@ -117,9 +140,13 @@ func sheetCover(c CardID) {
 var ringable = s.Of(s.BorderWidth(1.5), s.BorderColor(s.Transparent))
 
 func sheetHead(c CardID) {
+	titleStyles := s.Of(
+		s.Grow(1), s.MinWidth(0), s.Padding(2, tight), s.Translate(-tight, 0), s.Radius(6),
+		ringable, s.FocusWithin(s.BorderColor(fg)),
+	)
+
 	ui.Row().Style(s.Width(s.Fill), s.Gap(related), s.Align(s.Start)).Children(func() {
-		box := ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Padding(2, tight), s.Translate(-tight, 0), s.Radius(6), ringable,
-			s.FocusWithin(s.BorderColor(fg)))
+		box := ui.Box().Style(titleStyles)
 		ringed(box, selected(spot{kind: spotTitle, id: int64(c)}))
 		box.Children(func() {
 			t, value := bound(fmt.Sprintf("title-%d", c),
@@ -130,13 +157,20 @@ func sheetHead(c CardID) {
 			t.Label("Title")
 			focusOn(spot{kind: spotTitle, id: int64(c)}, t, value)
 		})
-		iconButton(iconLink, 30, 14, "Copy reference", func() { copyCards([]CardID{c}) }).Style(s.Background(secondaryBG))
+		iconButton(iconLink, 30, 14, "Copy reference", func() { copyCards([]CardID{c}) }).
+			Style(s.Background(secondaryBG))
 		iconButton(iconX, 30, 14, "Close", closeCard).Style(s.Background(secondaryBG))
 	})
 }
 
 func sheetLabels(c CardID) {
-	ui.Row().Style(s.Width(s.Fill), s.Gap(tight), s.Align(s.Center), s.Wrap(true)).Children(func() {
+	rowStyles := s.Of(s.Width(s.Fill), s.Gap(tight), s.Align(s.Center), s.Wrap(true))
+	addStyles := s.Of(
+		s.Width(24), s.Height(22), centered, s.Radius(5), s.Background(secondaryBG),
+		ringable, s.Hover(s.Background(accentBG)), hoverMuted, clickable,
+	)
+
+	ui.Row().Style(rowStyles).Children(func() {
 		ui.For(func() []Label {
 			var out []Label
 			for _, l := range cardLabels(c) {
@@ -146,8 +180,7 @@ func sheetLabels(c CardID) {
 		}, func(l Label) LabelID { return l.ID }, func(l Label) { labelChip(l.Name, l.Tint) })
 
 		var add ui.Element
-		add = ui.Box().Style(s.Width(24), s.Height(22), centered, s.Radius(5), s.Background(secondaryBG), ringable,
-			s.Hover(s.Background(accentBG)), hoverMuted, clickable).Role(ui.RoleButton).Label("Labels")
+		add = ui.Box().Style(addStyles).Role(ui.RoleButton).Label("Labels")
 		add.OnClick(func() {
 			if labelsOpen.Peek().card == c {
 				closeLabels()
@@ -170,13 +203,20 @@ func sectionHead(i *ui.SVG, title string) {
 var headRow = s.Of(s.Width(s.Fill), s.Gap(tight), s.Align(s.Center))
 
 func sheetDescription(c CardID) {
+	boxStyles := s.Of(
+		s.Width(s.Fill), s.Padding(tight, tight, tight, indent), s.Radius(8),
+		ringable, s.FocusWithin(s.BorderColor(fg)),
+	)
+
 	ui.Column().Style(s.Width(s.Fill), s.Gap(fused)).Children(func() {
 		ui.Row().Style(headRow).Children(func() { sectionHead(iconText, "Description") })
-		box := ui.Box().Style(s.Width(s.Fill), s.Padding(tight, tight, tight, indent), s.Radius(8), ringable,
-			s.FocusWithin(s.BorderColor(fg)))
+		box := ui.Box().Style(boxStyles)
 		here := spot{kind: spotDescription, id: int64(c)}
 		ringed(box, selected(here))
 		box.Children(func() {
+			look := fieldLook{
+				size: 14, color: fg, lh: 1.55, multiline: true, rows: 3, placeholder: "Add a description",
+			}
 			t, value := bound(fmt.Sprintf("desc-%d", c),
 				func() string { return card(c).Body },
 				func(v string) {
@@ -185,7 +225,7 @@ func sheetDescription(c CardID) {
 					}
 					setCardBody(c, v)
 				},
-				fieldLook{size: 14, color: fg, lh: 1.55, multiline: true, rows: 3, placeholder: "Add a description"},
+				look,
 				fieldKeys{submit: blur, cancel: blur})
 			t.Label("Description")
 			focusOn(here, t, value)
@@ -215,6 +255,22 @@ func sheetChecklist(c CardID) {
 }
 
 func checklistProgress(c CardID) {
+	const track = sheetWidth - 2*section - indent - 2
+	trackStyles := s.Of(
+		s.Width(track), s.Height(6), s.Radius(3), s.Background(secondaryBG), s.Overflow(s.Clip),
+	)
+	fillStyles := s.Of(
+		s.Height(6), s.Radius(3), s.Background(fg),
+		ui.Animate(&ui.Transition{
+			Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.EaseOut},
+			Width:     true,
+		}),
+		s.Width(func() float32 {
+			n := card(c)
+			return track * float32(n.Done) / float32(max(n.Items, 1))
+		}),
+	)
+
 	ui.Row().Style(s.Width(s.Fill), s.Gap(tight), s.Align(s.Center)).Children(func() {
 		ui.Box().Style(s.Width(headIcon), s.Align(s.Center)).Children(func() {
 			ui.Text(func() string {
@@ -225,38 +281,40 @@ func checklistProgress(c CardID) {
 				return fmt.Sprintf("%d%%", n.Done*100/n.Items)
 			}).Style(font(11, muted), s.NoWrap(true))
 		})
-		const track = sheetWidth - 2*section - indent - 2
-		ui.Row().Style(s.Width(track), s.Height(6), s.Radius(3), s.Background(secondaryBG), s.Overflow(s.Clip)).Children(func() {
-			ui.Box().Style(s.Height(6), s.Radius(3), s.Background(fg), ui.Animate(&ui.Transition{
-				Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.EaseOut},
-				Width:     true,
-			}), s.Width(func() float32 {
-				n := card(c)
-				return track * float32(n.Done) / float32(max(n.Items, 1))
-			}))
+		ui.Row().Style(trackStyles).Children(func() {
+			ui.Box().Style(fillStyles)
 		})
 	})
 }
 
 func checkItem(it int64, order *reorder[int64]) {
 	editing := func() bool { return itemEditing.Get() == it }
-	row := ui.Row().Style(s.Width(s.Fill), s.Padding(5, 0, 5, tight), s.Gap(tight), s.Align(s.Start), slide).
+	// As tall as the first line of text, so the checkbox stays next to it.
+	checkHeight := func() float32 {
+		if editing() {
+			return 34
+		}
+		return 22
+	}
+	rowStyles := s.Of(
+		s.Width(s.Fill), s.Padding(5, 0, 5, tight), s.Gap(tight), s.Align(s.Start), slide,
+	)
+	checkStyles := s.Of(s.Justify(s.Center), s.Height(checkHeight))
+	textStyles := s.Of(
+		s.Grow(1), s.MinWidth(0), s.Padding(1, fused), s.Translate(-fused, 0), s.Radius(5),
+		ringable, s.Cursor(s.CursorText),
+	)
+
+	row := ui.Row().Style(rowStyles).
 		OnHover(hovering(spot{kind: spotItemText, id: it}))
 	order.item(row, it)
 	row.Children(func() {
-		// As tall as the first line of text, so the checkbox stays next to it.
-		ui.Box().Style(s.Justify(s.Center), s.Height(func() float32 {
-			if editing() {
-				return 34
-			}
-			return 22
-		})).Children(func() {
+		ui.Box().Style(checkStyles).Children(func() {
 			box := checkbox(func() bool { return item(it).Done }, func() { setItemDone(it, !item(it).Done) })
 			ringed(box, selected(spot{kind: spotCheck, id: it}))
 		})
 		ui.Show(editing, func() { itemEditor(it) }, func() {
-			text := ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Padding(1, fused), s.Translate(-fused, 0), s.Radius(5), ringable,
-				s.Cursor(s.CursorText)).Role(ui.RoleButton).Label(func() string { return item(it).Text }).
+			text := ui.Box().Style(textStyles).Role(ui.RoleButton).Label(func() string { return item(it).Text }).
 				OnClick(func() { editItem(it) })
 			ringed(text, selected(spot{kind: spotItemText, id: it}))
 			contextMenu(text, func(m *ui.Menu) {
@@ -372,9 +430,13 @@ func toggleCover(c CardID, i int64) {
 }
 
 func fileRow(c CardID, i int64) {
+	rowStyles := s.Of(
+		s.Width(s.Fill), s.Padding(tight), s.Gap(related), s.Align(s.Center), s.Radius(8),
+		ringable, s.Hover(s.Background(secondaryBG.Alpha(0.6))), clickable,
+	)
+
 	here := spot{kind: spotFile, id: i}
-	row := ui.Row().Style(s.Width(s.Fill), s.Padding(tight), s.Gap(related), s.Align(s.Center), s.Radius(8), ringable,
-		s.Hover(s.Background(secondaryBG.Alpha(0.6))), clickable).
+	row := ui.Row().Style(rowStyles).
 		Role(ui.RoleButton).Label(func() string { return file(i).Name }).OnHover(hovering(here)).
 		OnClick(func() {
 			if fileRenaming.Peek() != i {
@@ -444,17 +506,24 @@ func fileNameField(i int64) {
 // thumb is a file's picture: the image itself, a video's first frame with a play mark, or the
 // icon of its kind.
 func thumb(i int64, w, h float32) {
-	ui.Box().Style(s.Width(w), s.Height(h), s.NoShrink(true), centered, s.Radius(6), s.Background(secondaryBG),
-		s.BorderWidth(1), s.BorderColor(borderColor), s.Overflow(s.Clip)).Children(func() {
+	boxStyles := s.Of(
+		s.Width(w), s.Height(h), s.NoShrink(true), centered, s.Radius(6),
+		s.Background(secondaryBG), s.BorderWidth(1), s.BorderColor(borderColor), s.Overflow(s.Clip),
+	)
+	fill := s.Of(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill))
+	playStyles := s.Of(
+		s.Width(24), s.Height(24), s.Radius(12), centered,
+		s.Background(s.RGBA(0, 0, 0, 140.0/255)), s.TextColor(white),
+	)
+
+	ui.Box().Style(boxStyles).Children(func() {
 		kind := ui.Untrack(func() db.FileKind { return file(i).Kind })
-		fill := s.Of(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill))
 		switch kind {
 		case db.Image:
 			ui.Image(func() ui.ImageSource { return bitmap(file(i).Path, 176) }).Fit(ui.Cover).Style(fill)
 		case db.Video:
 			ui.Image(func() ui.ImageSource { return bitmap(videoThumb(i), 640) }).Fit(ui.Cover).Style(fill)
-			ui.Box().Style(s.Width(24), s.Height(24), s.Radius(12), centered, s.Background(s.RGBA(0, 0, 0, 140.0/255)),
-				s.TextColor(white)).Children(func() { icon(iconPlay, 12) })
+			ui.Box().Style(playStyles).Children(func() { icon(iconPlay, 12) })
 		default:
 			icon(fileIcon(kind), 14, s.TextColor(muted))
 		}
@@ -462,24 +531,28 @@ func thumb(i int64, w, h float32) {
 }
 
 func sheetComments(c CardID) {
+	boxStyles := s.Of(
+		s.Width(s.Fill), s.Padding(tight, related), s.Radius(8), s.Background(cardBG),
+		s.BorderWidth(1), s.BorderColor(inputColor), s.FocusWithin(s.BorderColor(fg)),
+	)
+
+	submit := func() {
+		if text := strings.TrimSpace(commentDraft.Peek()); text != "" {
+			commentDraft.Set("")
+			addComment(c, text)
+		}
+	}
+	look := fieldLook{size: 13.5, color: fg, lh: 1.45, placeholder: "Write a comment…"}
+	keys := fieldKeys{submit: submit, cancel: blur}
+
 	ui.Column().Style(s.Width(s.Fill), s.Gap(related)).Children(func() {
 		ui.Row().Style(headRow).Children(func() { sectionHead(iconComment, "Comments") })
 		ui.Column().Style(s.Width(s.Fill), s.PaddingLeft(indent), s.Gap(related)).Children(func() {
-			box := ui.Box().Style(s.Width(s.Fill), s.Padding(tight, related), s.Radius(8), s.Background(cardBG),
-				s.BorderWidth(1), s.BorderColor(inputColor), s.FocusWithin(s.BorderColor(fg)))
+			box := ui.Box().Style(boxStyles)
 			here := spot{kind: spotCommentBox, id: int64(c)}
 			ringed(box, selected(here))
 			box.Children(func() {
-				t := textField(commentDraft, fieldLook{size: 13.5, color: fg, lh: 1.45, placeholder: "Write a comment…"},
-					fieldKeys{
-						submit: func() {
-							if text := strings.TrimSpace(commentDraft.Peek()); text != "" {
-								commentDraft.Set("")
-								addComment(c, text)
-							}
-						},
-						cancel: blur,
-					})
+				t := textField(commentDraft, look, keys)
 				t.Label("Comment")
 				focusOn(here, t, commentDraft)
 			})
@@ -502,12 +575,17 @@ var arriving = s.Of(ui.Animate(&ui.Transition{
 }), s.Enter(s.Opacity(0)))
 
 func commentView(e int64) {
+	bubbleStyles := s.Of(
+		s.Width(s.Fill), s.Padding(tight, related), s.Radius(8), s.Background(secondaryBG),
+		s.BorderWidth(1), s.BorderColor(borderColor), s.Cursor(s.CursorText),
+		s.FocusWithin(s.BorderColor(fg)),
+	)
+
 	editing := func() bool { return commentEditing.Get() == e }
 	here := spot{kind: spotComment, id: e}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(fused), arriving).OnHover(hovering(here)).Children(func() {
 		ui.Text(func() string { return ago(event(e).At) }).Style(font(12, muted))
-		bubble := ui.Box().Style(s.Width(s.Fill), s.Padding(tight, related), s.Radius(8), s.Background(secondaryBG),
-			s.BorderWidth(1), s.BorderColor(borderColor), s.Cursor(s.CursorText), s.FocusWithin(s.BorderColor(fg))).
+		bubble := ui.Box().Style(bubbleStyles).
 			Role(ui.RoleButton).Label(func() string { return event(e).Text })
 		bubble.OnClick(func() {
 			if commentEditing.Peek() != e {

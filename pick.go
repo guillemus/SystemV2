@@ -240,6 +240,12 @@ func pickSettle() {
 
 // pickHint says what the keys do while cards are selected or moving.
 func pickHint() {
+	hintStyles := s.Of(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(section), s.Align(s.Center))
+	barStyles := s.Of(
+		s.Height(40), s.Padding(0, inset), s.Gap(inset), s.Align(s.Center), s.Radius(10),
+		s.Background(popoverBG), s.BorderWidth(1), s.BorderColor(inputColor), s.Shadow(popShadow),
+	)
+
 	showing := func() bool {
 		pickRev.Get()
 		p := at.Get()
@@ -260,10 +266,9 @@ func pickHint() {
 		return pick.mode == pickMove
 	}
 	ui.Show(showing, func() {
-		ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(section), s.Align(s.Center)).
+		ui.Box().PassThrough(true).Style(hintStyles).
 			Children(func() {
-				ui.Row().Style(s.Height(40), s.Padding(0, inset), s.Gap(inset), s.Align(s.Center), s.Radius(10),
-					s.Background(popoverBG), s.BorderWidth(1), s.BorderColor(inputColor), s.Shadow(popShadow)).Children(func() {
+				ui.Row().Style(barStyles).Children(func() {
 					ui.Text(func() string {
 						if moving() {
 							return "Moving " + what()

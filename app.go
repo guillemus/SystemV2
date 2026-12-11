@@ -253,6 +253,8 @@ func shortcuts() {
 }
 
 func view() {
+	rootStyles := s.Of(s.Width(s.Fill), s.Height(s.Fill), s.LineHeight(1.3), s.TextColor(fg))
+
 	app.ctx = ui.Current()
 	app.ctx.SetTheme(theme())
 	app.ctx.SetMenuPresentation(ui.PopoverMenus)
@@ -282,7 +284,7 @@ func view() {
 		navSync()
 	})
 
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.LineHeight(1.3), s.TextColor(fg)).
+	ui.Column().Style(rootStyles).
 		Children(func() {
 			makeFocusSink()
 			// Being of no size, every press is outside it.

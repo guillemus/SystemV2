@@ -172,8 +172,12 @@ var (
 
 // iconButton is a square button with an icon in its middle.
 func iconButton(i *ui.SVG, box, size float32, label string, onClick func()) ui.Element {
-	el := ui.Box().Style(s.Width(box), s.Height(box), s.NoShrink(true), s.Radius(6), centered, clickable, hoverMuted,
-		s.Hover(s.Background(accentBG))).Role(ui.RoleButton).Label(label)
+	boxStyles := s.Of(
+		s.Width(box), s.Height(box), s.NoShrink(true), s.Radius(6),
+		centered, clickable, hoverMuted, s.Hover(s.Background(accentBG)),
+	)
+
+	el := ui.Box().Style(boxStyles).Role(ui.RoleButton).Label(label)
 	if onClick != nil {
 		el.OnClick(onClick)
 	}
@@ -183,12 +187,24 @@ func iconButton(i *ui.SVG, box, size float32, label string, onClick func()) ui.E
 
 // button is secondary, or primary for the one that commits.
 func button(label string, i *ui.SVG, primary bool, onClick func()) ui.Element {
-	look := s.Of(s.Background(secondaryBG), s.TextColor(secondaryFG), s.FontWeight(s.Medium), s.Hover(s.Background(accentBG)))
+	rowStyles := s.Of(
+		s.Height(30), s.NoShrink(true), s.Padding(0, related), s.Gap(tight),
+		centered, s.Radius(7), clickable, s.FontSize(13),
+	)
+	secondaryStyles := s.Of(
+		s.Background(secondaryBG), s.TextColor(secondaryFG),
+		s.FontWeight(s.Medium), s.Hover(s.Background(accentBG)),
+	)
+	primaryStyles := s.Of(
+		s.Background(fg), s.TextColor(bg),
+		s.FontWeight(s.Semibold), s.Hover(s.Background(white)),
+	)
+	look := secondaryStyles
 	if primary {
-		look = s.Of(s.Background(fg), s.TextColor(bg), s.FontWeight(s.Semibold), s.Hover(s.Background(white)))
+		look = primaryStyles
 	}
-	el := ui.Row().Style(s.Height(30), s.NoShrink(true), s.Padding(0, related), s.Gap(tight), centered, s.Radius(7),
-		clickable, s.FontSize(13), look).Role(ui.RoleButton).Label(label).OnClick(onClick)
+
+	el := ui.Row().Style(rowStyles, look).Role(ui.RoleButton).Label(label).OnClick(onClick)
 	el.Children(func() {
 		if i != nil {
 			icon(i, 14)
@@ -200,8 +216,10 @@ func button(label string, i *ui.SVG, primary bool, onClick func()) ui.Element {
 
 // labelChip is a card's label: its name on its colour.
 func labelChip(name string, tint db.Tint) {
+	textStyles := s.Of(font(11, bg), s.FontWeight(s.Semibold), s.LineHeight(1), s.SingleLine(true))
+
 	ui.Box().Style(s.Padding(fused, tight), s.Radius(4), s.Background(tints[tint])).Children(func() {
-		ui.Text(name).Style(font(11, bg), s.FontWeight(s.Semibold), s.LineHeight(1), s.SingleLine(true))
+		ui.Text(name).Style(textStyles)
 	})
 }
 
@@ -217,18 +235,29 @@ func badge(i *ui.SVG, text string) {
 
 // checkbox is a 16px box, white with a tick when on.
 func checkbox(on func() bool, onClick func()) ui.Element {
-	el := ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Radius(4), centered, clickable, s.TextColor(bg),
-		s.Dynamic(func() s.Attr {
-			if on() {
-				return s.Of(s.Background(fg), s.BorderWidth(0))
-			}
-			return s.Of(s.Background(invisibleRow), s.BorderWidth(1.5), s.BorderColor(inputColor), s.Hover(s.BorderColor(muted)))
-		})).Role(ui.RoleCheckBox).Label(func() string {
+	boxStyles := s.Of(
+		s.Width(16), s.Height(16), s.NoShrink(true), s.Radius(4),
+		centered, clickable, s.TextColor(bg),
+	)
+	onStyles := s.Of(s.Background(fg), s.BorderWidth(0))
+	offStyles := s.Of(
+		s.Background(invisibleRow), s.BorderWidth(1.5),
+		s.BorderColor(inputColor), s.Hover(s.BorderColor(muted)),
+	)
+	lookStyles := s.Dynamic(func() s.Attr {
+		if on() {
+			return onStyles
+		}
+		return offStyles
+	})
+	name := func() string {
 		if on() {
 			return "Done"
 		}
 		return "Not done"
-	}).OnClick(onClick)
+	}
+
+	el := ui.Box().Style(boxStyles, lookStyles).Role(ui.RoleCheckBox).Label(name).OnClick(onClick)
 	el.Children(func() {
 		ui.Show(on, func() { icon(iconCheck, 12) })
 	})
@@ -244,9 +273,13 @@ func keyHint(label string) {
 
 // addRow is a quiet "+ label" row.
 func addRow(label string, onClick func()) ui.Element {
-	el := ui.Row().Style(s.Height(32), s.NoShrink(true), s.Padding(0, tight), s.Gap(tight), s.Align(s.Center), s.Radius(7),
-		clickable, hoverMuted, s.FontSize(13), s.Hover(s.Background(accentBG.Alpha(0.6)))).
-		Role(ui.RoleButton).Label(label).OnClick(onClick)
+	rowStyles := s.Of(
+		s.Height(32), s.NoShrink(true), s.Padding(0, tight), s.Gap(tight), s.Align(s.Center),
+		s.Radius(7), clickable, hoverMuted, s.FontSize(13),
+		s.Hover(s.Background(accentBG.Alpha(0.6))),
+	)
+
+	el := ui.Row().Style(rowStyles).Role(ui.RoleButton).Label(label).OnClick(onClick)
 	el.Children(func() {
 		ui.Box().Style(s.Width(16), s.Align(s.Center)).Children(func() { icon(iconPlus, 14) })
 		ui.Text(label)
@@ -263,7 +296,9 @@ func sectionLabel(label string) {
 
 // ringed draws the keyboard's selection around an element and scrolls it into view.
 func ringed(e ui.Element, on func() bool) {
-	e.Style(s.When(on, s.BorderWidth(1.5), s.BorderColor(fg)))
+	ringStyles := s.When(on, s.BorderWidth(1.5), s.BorderColor(fg))
+
+	e.Style(ringStyles)
 	reveal(e, on)
 }
 

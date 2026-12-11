@@ -42,8 +42,22 @@ func boardsScreen() {
 	topBar(Place{Screen: db.ScreenBoards})
 	order := newReorder(liveBoards, moveBoard)
 	tile := tileFit()
-	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Center), s.Padding(section, inset)).Children(func() {
-		ui.Column().Style(s.Width(func() float32 { return 3*tile() + 2*related }), s.NoShrink(true), s.Gap(section), s.Align(s.Start)).Children(func() {
+
+	scrollStyles := s.Of(
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
+		s.Align(s.Center), s.Padding(section, inset),
+	)
+	colStyles := s.Of(
+		s.Width(func() float32 { return 3*tile() + 2*related }),
+		s.NoShrink(true), s.Gap(section), s.Align(s.Start),
+	)
+	linkStyles := s.Of(
+		s.Height(30), s.Padding(0, tight), s.Translate(-tight, 0), s.Gap(tight), s.Align(s.Center),
+		s.Radius(7), clickable, hoverMuted, s.FontSize(13.5),
+	)
+
+	ui.ScrollView().Style(scrollStyles).Children(func() {
+		ui.Column().Style(colStyles).Children(func() {
 			grid := ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(related))
 			order.room(grid)
 			grid.Children(func() {
@@ -51,8 +65,7 @@ func boardsScreen() {
 				newBoardTile()
 			})
 
-			link := ui.Row().Style(s.Height(30), s.Padding(0, tight), s.Translate(-tight, 0), s.Gap(tight), s.Align(s.Center),
-				s.Radius(7), clickable, hoverMuted, s.FontSize(13.5)).Role(ui.RoleLink).Label("Archived").OnClick(goArchived)
+			link := ui.Row().Style(linkStyles).Role(ui.RoleLink).Label("Archived").OnClick(goArchived)
 			ringed(link, selected(spot{kind: spotArchived}))
 			link.Children(func() {
 				icon(iconArchive, 14)
@@ -65,6 +78,33 @@ func boardsScreen() {
 func boardTile(b BoardID, order *reorder[BoardID]) {
 	editing := func() bool { return renaming.Get() == b }
 	menuOpen := ui.NewSignal(false)
+
+	tileStyles := s.Of(
+		s.Width(tileFit()), s.NoShrink(true), s.Radius(10), s.Background(cardBG),
+		s.BorderWidth(1), s.BorderColor(borderColor), s.Hover(s.BorderColor(inputColor)),
+		s.Overflow(s.Clip), clickable, slide,
+	)
+	nameRowStyles := s.Of(
+		s.Height(tileNameHeight), s.Width(s.Fill), s.Padding(0, tight, 0, related),
+		s.Gap(tight), s.Align(s.Center),
+	)
+	emptyStyles := s.TextColor(muted)
+	namedStyles := s.TextColor(fg)
+	nameColor := s.Dynamic(func() s.Attr {
+		if board(b).Title == "" {
+			return emptyStyles
+		}
+		return namedStyles
+	})
+	nameStyles := s.Of(
+		s.FontSize(14), s.FontWeight(s.Medium), s.SingleLine(true),
+		s.Grow(1), s.MinWidth(0), nameColor,
+	)
+	moreStyles := s.Of(
+		s.Background(accentBG), s.Opacity(0), s.GroupHover(s.Opacity(1)),
+		s.When(menuOpen, s.Opacity(1)),
+	)
+
 	menu := func(m *ui.Menu) {
 		m.Item("Rename").OnClick(func() { renameBoard(b) })
 		pin := "Pin"
@@ -76,8 +116,7 @@ func boardTile(b BoardID, order *reorder[BoardID]) {
 		m.Item("Archive").OnClick(func() { archiveBoard(b) })
 	}
 
-	tile := ui.Column().Group().Style(s.Width(tileFit()), s.NoShrink(true), s.Radius(10), s.Background(cardBG),
-		s.BorderWidth(1), s.BorderColor(borderColor), s.Hover(s.BorderColor(inputColor)), s.Overflow(s.Clip), clickable, slide).
+	tile := ui.Column().Group().Style(tileStyles).
 		Role(ui.RoleLink).Label(func() string { return untitled(board(b).Title) }).
 		OnHover(hovering(spot{kind: spotBoard, id: int64(b)})).
 		OnClick(func() {
@@ -91,18 +130,10 @@ func boardTile(b BoardID, order *reorder[BoardID]) {
 	tile.Children(func() {
 		miniLists(b)
 		ui.Show(editing, func() { nameField(b) }, func() {
-			ui.Row().Style(s.Height(tileNameHeight), s.Width(s.Fill), s.Padding(0, tight, 0, related), s.Gap(tight),
-				s.Align(s.Center)).Children(func() {
-				ui.Text(func() string { return untitled(board(b).Title) }).
-					Style(s.FontSize(14), s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-						s.Dynamic(func() s.Attr {
-							if board(b).Title == "" {
-								return s.TextColor(muted)
-							}
-							return s.TextColor(fg)
-						}))
+			ui.Row().Style(nameRowStyles).Children(func() {
+				ui.Text(func() string { return untitled(board(b).Title) }).Style(nameStyles)
 				more := iconButton(iconDots, 24, 14, "Board menu", nil)
-				more.Style(s.Background(accentBG), s.Opacity(0), s.GroupHover(s.Opacity(1)), s.When(menuOpen, s.Opacity(1)))
+				more.Style(moreStyles)
 				more.PopoverMenuButton(func(m *ui.Menu) {
 					menuStyle(m)
 					menu(m)
@@ -118,11 +149,15 @@ func renameBoard(b BoardID) {
 
 // nameField names a board in place of its name; Enter keeps it.
 func nameField(b BoardID) {
+	fieldStyles := s.Of(
+		s.Width(s.Fill), s.Grow(1), s.Padding(0, tight), s.Justify(s.Center),
+		s.Radius(7), s.BorderWidth(1.5), s.BorderColor(fg),
+	)
+
 	box := ui.Box().Style(s.Width(s.Fill), s.Height(tileNameHeight), s.Padding(fused))
 	box.OnPressOutside(endNaming)
 	box.Children(func() {
-		ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Padding(0, tight), s.Justify(s.Center), s.Radius(7),
-			s.BorderWidth(1.5), s.BorderColor(fg)).Children(func() {
+		ui.Box().Style(fieldStyles).Children(func() {
 			t, value := bound(fmt.Sprintf("board-%d", b),
 				func() string { return board(b).Title },
 				func(v string) { setBoardTitle(b, v) },
@@ -149,9 +184,13 @@ func endNaming() {
 }
 
 func newBoardTile() {
-	tile := ui.Row().Style(s.Width(tileFit()), s.Height(tileHeight+2), s.NoShrink(true), s.Gap(tight), centered, s.Radius(10),
-		s.BorderWidth(1), s.BorderColor(inputColor), s.BorderStyle(s.Dashed), s.Hover(s.Background(mutedBG)), clickable,
-		hoverMuted, s.FontSize(15), slide).Role(ui.RoleButton).Label("New board").OnClick(startBoard)
+	tileStyles := s.Of(
+		s.Width(tileFit()), s.Height(tileHeight+2), s.NoShrink(true), s.Gap(tight), centered,
+		s.Radius(10), s.BorderWidth(1), s.BorderColor(inputColor), s.BorderStyle(s.Dashed),
+		s.Hover(s.Background(mutedBG)), clickable, hoverMuted, s.FontSize(15), slide,
+	)
+
+	tile := ui.Row().Style(tileStyles).Role(ui.RoleButton).Label("New board").OnClick(startBoard)
 	ringed(tile, selected(spot{kind: spotNewBoard}))
 	tile.Children(func() {
 		icon(iconPlus, 16)
@@ -169,34 +208,50 @@ func startBoard() {
 // The miniature: a board's first lists, with their first cards, drawn to scale, off the spacing
 // scale.
 func miniLists(b BoardID) {
-	ui.Row().Style(s.Width(s.Fill), s.Height(previewHeight), s.NoShrink(true), s.Padding(tight, tight, 0), s.Gap(tight),
-		s.Align(s.Start), s.Background(mutedBG), s.Overflow(s.Clip), s.BorderWidth(0, 0, 1, 0), s.BorderColor(borderColor)).
-		Children(func() {
-			ui.For(func() []ListID { return first(listsOf(b), 4) }, same[ListID], miniList)
-		})
+	rowStyles := s.Of(
+		s.Width(s.Fill), s.Height(previewHeight), s.NoShrink(true), s.Padding(tight, tight, 0),
+		s.Gap(tight), s.Align(s.Start), s.Background(mutedBG), s.Overflow(s.Clip),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(borderColor),
+	)
+
+	ui.Row().Style(rowStyles).Children(func() {
+		ui.For(func() []ListID { return first(listsOf(b), 4) }, same[ListID], miniList)
+	})
 }
 
 func miniList(l ListID) {
-	ui.Column().Style(s.Width(78), s.NoShrink(true), s.Padding(4, 5), s.Gap(4), s.Radius(5), s.Background(secondaryBG)).
-		Children(func() {
-			ui.Text(func() string { return untitled(list(l).Title) }).
-				Style(font(7.5, fg), s.FontWeight(s.Semibold), s.LineHeight(1.2), s.SingleLine(true), s.Padding(1, 0))
-			ui.For(func() []CardID { return first(cardsOf(l), 4) }, same[CardID], func(c CardID) {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(5, 4), s.Gap(3), s.Radius(3), s.Background(cardBG), s.BorderWidth(1),
-					s.BorderColor(borderColor)).Children(func() {
-					ui.Show(func() bool { return len(cardLabels(c)) > 0 }, func() {
-						ui.Row().Style(s.Gap(2)).Children(func() {
-							ui.For(func() []LabelID { return cardLabels(c) }, same[LabelID], func(l LabelID) {
-								ui.Box().Style(s.Width(14), s.Height(3), s.Radius(2),
-									s.Background(func() s.Color { return tints[label(l).Tint] }))
-							})
+	colStyles := s.Of(
+		s.Width(78), s.NoShrink(true), s.Padding(4, 5), s.Gap(4), s.Radius(5), s.Background(secondaryBG),
+	)
+	titleStyles := s.Of(
+		font(7.5, fg), s.FontWeight(s.Semibold), s.LineHeight(1.2), s.SingleLine(true), s.Padding(1, 0),
+	)
+	cardStyles := s.Of(
+		s.Width(s.Fill), s.Padding(5, 4), s.Gap(3), s.Radius(3),
+		s.Background(cardBG), s.BorderWidth(1), s.BorderColor(borderColor),
+	)
+
+	ui.Column().Style(colStyles).Children(func() {
+		ui.Text(func() string { return untitled(list(l).Title) }).Style(titleStyles)
+		ui.For(func() []CardID { return first(cardsOf(l), 4) }, same[CardID], func(c CardID) {
+			ui.Column().Style(cardStyles).Children(func() {
+				ui.Show(func() bool { return len(cardLabels(c)) > 0 }, func() {
+					ui.Row().Style(s.Gap(2)).Children(func() {
+						ui.For(func() []LabelID { return cardLabels(c) }, same[LabelID], func(l LabelID) {
+							barStyles := s.Of(
+								s.Width(14), s.Height(3), s.Radius(2),
+								s.Background(func() s.Color { return tints[label(l).Tint] }),
+							)
+
+							ui.Box().Style(barStyles)
 						})
 					})
-					ui.Text(func() string { return untitled(card(c).Title) }).
-						Style(font(7, fg), s.FontWeight(s.Medium), s.LineHeight(1.25))
 				})
+				ui.Text(func() string { return untitled(card(c).Title) }).
+					Style(font(7, fg), s.FontWeight(s.Medium), s.LineHeight(1.25))
 			})
 		})
+	})
 }
 
 // The Archived screen: boards, lists and cards put away, each with a way back or out for good.
@@ -227,16 +282,28 @@ func archivedNames(a db.Archived) (title, where string) {
 }
 
 func archivedScreen() {
+	scrollStyles := s.Of(
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
+		s.Align(s.Center), s.Padding(section, inset),
+	)
+	panelStyles := s.Of(
+		s.Width(760), s.NoShrink(true), s.Radius(10), s.Background(cardBG),
+		s.BorderWidth(1), s.BorderColor(borderColor), s.Overflow(s.Clip),
+	)
+	rowStyles := s.Of(
+		s.Width(s.Fill), s.Height(56), s.NoShrink(true), s.Padding(0, related, 0, inset),
+		s.Gap(related), s.Align(s.Center), s.BorderColor(borderColor),
+	)
+	nothing := func() bool { return len(archived()) == 0 }
+
 	topBar(Place{Screen: db.ScreenArchived})
-	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Center), s.Padding(section, inset)).Children(func() {
-		ui.Show(func() bool { return len(archived()) == 0 }, func() {
+	ui.ScrollView().Style(scrollStyles).Children(func() {
+		ui.Show(nothing, func() {
 			ui.Text("Nothing archived").Style(font(13.5, muted))
 		}, func() {
-			ui.Column().Style(s.Width(760), s.NoShrink(true), s.Radius(10), s.Background(cardBG), s.BorderWidth(1),
-				s.BorderColor(borderColor), s.Overflow(s.Clip)).Children(func() {
+			ui.Column().Style(panelStyles).Children(func() {
 				ui.For(archivedRows, func(r archivedRow) db.Archived { return r.a }, func(r archivedRow) {
-					row := ui.Row().Style(s.Width(s.Fill), s.Height(56), s.NoShrink(true), s.Padding(0, related, 0, inset), s.Gap(related),
-						s.Align(s.Center), s.BorderColor(borderColor))
+					row := ui.Row().Style(rowStyles)
 					if !r.last {
 						row.Style(s.BorderWidth(0, 0, 1, 0))
 					}

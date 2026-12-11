@@ -44,6 +44,12 @@ func textField(value *ui.Signal[string], look fieldLook, keys fieldKeys) *ui.Tex
 	if weight == 0 {
 		weight = s.Regular
 	}
+	fieldStyles := s.Of(
+		s.Width(s.Fill), s.MinHeight(0), s.Padding(0), s.BorderWidth(0), s.Radius(0),
+		s.Background(invisibleRow), s.FontSize(look.size), s.TextColor(look.color),
+		s.FontWeight(weight), s.LineHeight(lh),
+	)
+
 	t := ui.TextAreaBase(value).Lines(max(look.rows, 1), 100000).Placeholder(look.placeholder)
 	t.OnTextKey(func(k ui.TextKey) bool {
 		switch {
@@ -71,8 +77,7 @@ func textField(value *ui.Signal[string], look fieldLook, keys fieldKeys) *ui.Tex
 		run1(keys.change)
 		return true
 	})
-	t.Style(s.Width(s.Fill), s.MinHeight(0), s.Padding(0), s.BorderWidth(0), s.Radius(0), s.Background(invisibleRow),
-		s.FontSize(look.size), s.TextColor(look.color), s.FontWeight(weight), s.LineHeight(lh)).FocusRing(false)
+	t.Style(fieldStyles).FocusRing(false)
 	return t
 }
 

@@ -34,14 +34,18 @@ func closeLabels() {
 }
 
 func labelPicker() {
+	panelStyles := s.Of(
+		s.Width(260), s.Padding(tight), s.Gap(fused), s.Radius(10), s.Background(popoverBG),
+		s.BorderWidth(1), s.BorderColor(borderColor), s.Shadow(popShadow), s.Overflow(s.Scroll),
+		s.TextColor(fg), s.LineHeight(1.3),
+	)
+
 	ui.DynamicOn(func() CardID { return labelsOpen.Get().card }, func(c CardID) {
 		if c == 0 || !labelsAnchor.Valid() {
 			return
 		}
 		ui.AttachTo(labelsAnchor, ui.Placement{Offset: 6}, func(panel ui.Element) {
-			panel.Style(s.Width(260), s.Padding(tight), s.Gap(fused), s.Radius(10), s.Background(popoverBG), s.BorderWidth(1),
-				s.BorderColor(borderColor), s.Shadow(popShadow), s.Overflow(s.Scroll), s.TextColor(fg), s.LineHeight(1.3)).
-				Role(ui.RoleDialog).Label("Label picker")
+			panel.Style(panelStyles).Role(ui.RoleDialog).Label("Label picker")
 			panel.OnPressOutside(closeLabels)
 			labelList(c)
 		})
@@ -49,35 +53,39 @@ func labelPicker() {
 }
 
 func labelList(c CardID) {
+	fieldStyles := s.Of(
+		s.Width(s.Fill), s.Padding(tight), s.Radius(7), s.Background(cardBG),
+		s.BorderWidth(1), s.BorderColor(inputColor), s.FocusWithin(s.BorderColor(fg)),
+	)
+
+	b := ui.Untrack(func() BoardID { return boardOf(c) })
+	look := fieldLook{size: 13.5, color: fg, placeholder: "Find or create a label"}
+	submit := func() {
+		q := strings.TrimSpace(labelQuery.Peek())
+		if q == "" {
+			return
+		}
+		var found LabelID
+		for _, l := range labelsOf(b) {
+			if strings.EqualFold(label(l).Name, q) {
+				found = l
+			}
+		}
+		if found == 0 {
+			found = newLabel(b, q)
+		}
+		if !hasLabel(c, found) {
+			toggleLabel(c, found)
+		}
+		labelQuery.Set("")
+	}
+	var query *ui.TextAreaElement
+
 	ui.Box().Style(s.Padding(0, tight, fused)).Children(func() {
 		ui.Text("LABELS").Style(font(11, muted), s.FontWeight(s.Semibold))
 	})
-	b := ui.Untrack(func() BoardID { return boardOf(c) })
-	var query *ui.TextAreaElement
-	ui.Box().Style(s.Width(s.Fill), s.Padding(tight), s.Radius(7), s.Background(cardBG), s.BorderWidth(1),
-		s.BorderColor(inputColor), s.FocusWithin(s.BorderColor(fg))).Children(func() {
-		query = textField(labelQuery, fieldLook{size: 13.5, color: fg, placeholder: "Find or create a label"}, fieldKeys{
-			cancel: closeLabels,
-			submit: func() {
-				q := strings.TrimSpace(labelQuery.Peek())
-				if q == "" {
-					return
-				}
-				var found LabelID
-				for _, l := range labelsOf(b) {
-					if strings.EqualFold(label(l).Name, q) {
-						found = l
-					}
-				}
-				if found == 0 {
-					found = newLabel(b, q)
-				}
-				if !hasLabel(c, found) {
-					toggleLabel(c, found)
-				}
-				labelQuery.Set("")
-			},
-		})
+	ui.Box().Style(fieldStyles).Children(func() {
+		query = textField(labelQuery, look, fieldKeys{cancel: closeLabels, submit: submit})
 		query.Label("Find or create a label")
 		query.AutoFocus()
 	})
@@ -103,8 +111,12 @@ func labelList(c CardID) {
 }
 
 func labelRow(c CardID, l LabelID) {
-	row := ui.Row().Style(s.Width(s.Fill), s.Height(32), s.NoShrink(true), s.Padding(0, fused, 0, tight), s.Gap(tight),
-		s.Align(s.Center), s.Radius(6), s.Hover(s.Background(accentBG)), clickable).
+	rowStyles := s.Of(
+		s.Width(s.Fill), s.Height(32), s.NoShrink(true), s.Padding(0, fused, 0, tight),
+		s.Gap(tight), s.Align(s.Center), s.Radius(6), s.Hover(s.Background(accentBG)), clickable,
+	)
+
+	row := ui.Row().Style(rowStyles).
 		Role(ui.RoleMenuItem).Label(func() string { return label(l).Name }).
 		OnClick(func() { toggleLabel(c, l) })
 	row.KeepFocus()
@@ -118,8 +130,16 @@ func labelRow(c CardID, l LabelID) {
 }
 
 func labelEditor(l LabelID, done func()) {
-	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(tight), s.Gap(tight), s.Radius(7), s.Background(cardBG)).Children(func() {
-		ui.Box().Style(s.Width(s.Fill), s.Padding(tight), s.Radius(6), s.BorderWidth(1), s.BorderColor(fg)).Children(func() {
+	colStyles := s.Of(
+		s.Width(s.Fill), s.NoShrink(true), s.Padding(tight), s.Gap(tight),
+		s.Radius(7), s.Background(cardBG),
+	)
+	inputStyles := s.Of(
+		s.Width(s.Fill), s.Padding(tight), s.Radius(6), s.BorderWidth(1), s.BorderColor(fg),
+	)
+
+	ui.Column().Style(colStyles).Children(func() {
+		ui.Box().Style(inputStyles).Children(func() {
 			t, value := bound("label-name",
 				func() string { return label(l).Name },
 				func(v string) { setLabelName(l, v) },
@@ -130,8 +150,13 @@ func labelEditor(l LabelID, done func()) {
 		})
 		ui.Row().Style(s.Gap(tight), s.Align(s.Center)).Children(func() {
 			for tint := db.Gray; tint <= db.Red; tint++ {
-				ui.Box().Style(s.Width(22), s.Height(22), s.Radius(5), s.Background(tints[tint]), clickable, ringable,
-					s.When(func() bool { return label(l).Tint == tint }, s.BorderWidth(2), s.BorderColor(fg))).
+				chosen := func() bool { return label(l).Tint == tint }
+				swatchStyles := s.Of(
+					s.Width(22), s.Height(22), s.Radius(5), s.Background(tints[tint]), clickable, ringable,
+					s.When(chosen, s.BorderWidth(2), s.BorderColor(fg)),
+				)
+
+				ui.Box().Style(swatchStyles).
 					Role(ui.RoleButton).Label("Colour").KeepFocus().
 					OnClick(func() { setLabelTint(l, tint) })
 			}

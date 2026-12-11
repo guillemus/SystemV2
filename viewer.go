@@ -62,6 +62,11 @@ func downloadFile(i int64) {
 }
 
 func viewerOverlay() {
+	scrimStyles := s.Of(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill),
+		s.LineHeight(1.3), s.TextColor(fg), s.Background(s.RGBA(0, 0, 0, 242.0/255)), scrimMotion,
+	)
+
 	// It may go from under the viewer: undone, or by the CLI.
 	ui.Watch(func() bool {
 		i := viewing.Get()
@@ -74,9 +79,7 @@ func viewerOverlay() {
 
 	ui.Show(func() bool { return viewing.Get() != 0 }, func() {
 		ui.Overlay(func() {
-			ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill),
-				s.LineHeight(1.3), s.TextColor(fg), s.Background(s.RGBA(0, 0, 0, 242.0/255)), scrimMotion).
-				OnClick(func() { viewing.Set(0) }).Children(func() {
+			ui.Box().Style(scrimStyles).OnClick(func() { viewing.Set(0) }).Children(func() {
 				ui.DynamicOn(viewing.Get, func(i int64) {
 					if i != 0 {
 						viewerFile(i)
@@ -89,15 +92,21 @@ func viewerOverlay() {
 
 func viewerFile(i int64) {
 	size := ui.Current().Size()
+
+	topStyles := s.Of(
+		s.Width(s.Fill), s.Height(viewerTop), s.NoShrink(true),
+		s.Padding(0, inset), s.Align(s.Center), s.Justify(s.End),
+	)
+
 	// What's watched may be gone a moment before the viewer is.
 	media := func() []int64 { return mediaOf(file(i).Card) }
 	position := func() int { return max(slices.Index(media(), i), 0) }
 	kind := ui.Untrack(func() db.FileKind { return file(i).Kind })
 
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Role(ui.RoleDialog).Label(func() string { return file(i).Name }).
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).
+		Role(ui.RoleDialog).Label(func() string { return file(i).Name }).
 		Children(func() {
-			ui.Row().DragWindow().Style(s.Width(s.Fill), s.Height(viewerTop), s.NoShrink(true), s.Padding(0, inset),
-				s.Align(s.Center), s.Justify(s.End)).Children(func() {
+			ui.Row().DragWindow().Style(topStyles).Children(func() {
 				iconButton(iconX, 30, 14, "Close", func() { viewing.Set(0) }).Style(s.Background(secondaryBG))
 			})
 			viewerPicture(i, kind, size)
@@ -105,9 +114,14 @@ func viewerFile(i int64) {
 		})
 
 	round := func(i *ui.SVG, label string, by int, at s.Attr) {
-		ui.Box().Style(s.Position(s.Absolute), at, s.Top(func() float32 { return size.Get().Height/2 - 19 }),
-			s.Width(38), s.Height(38), s.Radius(19), centered, s.Background(secondaryBG), s.Hover(s.Background(accentBG)),
-			clickable).Role(ui.RoleButton).Label(label).OnClick(func() { viewerStep(by) }).
+		buttonStyles := s.Of(
+			s.Position(s.Absolute), at, s.Top(func() float32 { return size.Get().Height/2 - 19 }),
+			s.Width(38), s.Height(38), s.Radius(19), centered,
+			s.Background(secondaryBG), s.Hover(s.Background(accentBG)), clickable,
+		)
+
+		ui.Box().Style(buttonStyles).Role(ui.RoleButton).Label(label).
+			OnClick(func() { viewerStep(by) }).
 			Children(func() { icon(i, 16) })
 	}
 	ui.Show(func() bool { return position() > 0 }, func() { round(iconBack, "Previous", -1, s.Left(48)) })
@@ -135,21 +149,32 @@ func viewerPicture(i int64, kind db.FileKind, window ui.Reader[ui.Size]) {
 		return w, h
 	}
 
-	ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), centered).Label("Close preview").
+	stageStyles := s.Of(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), centered)
+	pictureStyles := s.Of(
+		s.NoShrink(true), centered,
+		s.Width(func() float32 { w, _ := dimensions(); return w }),
+		s.Height(func() float32 { _, h := dimensions(); return h }),
+	)
+	coverStyles := s.Of(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill),
+	)
+	playStyles := s.Of(
+		s.Width(64), s.Height(64), s.Radius(32), centered,
+		s.Background(s.RGBA(0, 0, 0, 150.0/255)), s.TextColor(white),
+	)
+
+	ui.Box().Style(stageStyles).Label("Close preview").
 		OnClick(func() { viewing.Set(0) }).Children(func() {
-		picture := ui.Box().Style(s.NoShrink(true), centered,
-			s.Width(func() float32 { w, _ := dimensions(); return w }),
-			s.Height(func() float32 { _, h := dimensions(); return h })).
+		picture := ui.Box().Style(pictureStyles).
 			Label(func() string { return file(i).Name }).OnClick(func() {})
 		if kind == db.Video {
 			picture.Style(clickable).Role(ui.RoleButton).Label("Play").OnClick(func() { run("open", file(i).Path) })
 		}
 		picture.Children(func() {
 			ui.Image(func() ui.ImageSource { return bitmap(path(), viewerPixels) }).Fit(ui.Contain).
-				Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill))
+				Style(coverStyles)
 			if kind == db.Video {
-				ui.Box().Style(s.Width(64), s.Height(64), s.Radius(32), centered, s.Background(s.RGBA(0, 0, 0, 150.0/255)),
-					s.TextColor(white)).Children(func() { icon(iconPlay, 26) })
+				ui.Box().Style(playStyles).Children(func() { icon(iconPlay, 26) })
 			}
 		})
 	})
@@ -157,10 +182,15 @@ func viewerPicture(i int64, kind db.FileKind, window ui.Reader[ui.Size]) {
 
 // The file's name, what it is, and what can be done with it.
 func viewerFoot(i int64, kind db.FileKind, position, count func() int) {
-	ui.Column().Style(s.Width(s.Fill), s.Height(viewerBottom), s.NoShrink(true), centered, s.Gap(tight)).
-		OnClick(func() {}).Children(func() {
-		ui.Text(func() string { return file(i).Name }).
-			Style(font(17, fg), s.FontWeight(s.Semibold), s.SingleLine(true), s.MaxWidth(700))
+	footStyles := s.Of(
+		s.Width(s.Fill), s.Height(viewerBottom), s.NoShrink(true), centered, s.Gap(tight),
+	)
+	nameStyles := s.Of(
+		font(17, fg), s.FontWeight(s.Semibold), s.SingleLine(true), s.MaxWidth(700),
+	)
+
+	ui.Column().Style(footStyles).OnClick(func() {}).Children(func() {
+		ui.Text(func() string { return file(i).Name }).Style(nameStyles)
 		ui.Text(func() string {
 			f := file(i)
 			meta := fmt.Sprintf("Added %s · %s", dateText(f.Added), sizeText(f.Size))

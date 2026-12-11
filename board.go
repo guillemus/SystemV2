@@ -46,13 +46,17 @@ type listEntry struct {
 }
 
 func boardScreen(b BoardID) {
+	areaStyles := s.Of(
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.ScrollX),
+		s.Padding(related, inset, inset), s.Gap(related), s.Align(s.Stretch),
+	)
+
 	topBar(Place{Screen: db.ScreenBoard, Board: b})
 	order := newReorder(func() []ListID { return listsOf(b) }, moveList)
 	size := ui.Current().Size()
 	maxHeight := func() float32 { return size.Get().Height - topHeight - related - inset }
 
-	area := ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.ScrollX), s.Padding(related, inset, inset),
-		s.Gap(related), s.Align(s.Stretch)).Label("Board")
+	area := ui.Row().Style(areaStyles).Label("Board")
 	order.room(area)
 	area.OnPointer(func(e ui.PointerEvent) {
 		if e.Kind == ui.PointerPress && e.Button == 0 && e.Clicks == 2 {
@@ -115,8 +119,19 @@ func dropIndex(l ListID, dragged CardID, y float32) int {
 }
 
 func listColumn(l ListID, order *reorder[ListID], maxHeight func() float32) {
+	slotStyles := s.Of(s.Width(listWidth), s.NoShrink(true), s.Align(s.Stretch), slide)
+	colStyles := s.Of(
+		s.MaxHeight(maxHeight), s.Padding(tight, tight, 0), s.Overflow(s.Clip),
+		s.Radius(12), s.Background(mutedBG), s.BorderWidth(1), s.BorderColor(borderColor),
+	)
+	targeted := func() bool {
+		d := draggingCard.Get()
+		return d.card != 0 && d.list == l || pickMovingList(l)
+	}
+	targetStyles := s.When(targeted, s.BorderWidth(1.5), s.BorderColor(fg))
+
 	// As high as the board, so a card dragged below a short list still lands in it.
-	slot := ui.Column().Style(s.Width(listWidth), s.NoShrink(true), s.Align(s.Stretch), slide)
+	slot := ui.Column().Style(slotStyles)
 	slot.OnDragMove(func(v cardDrag, p ui.Point) {
 		d := draggingCard.Peek()
 		d.list, d.index = l, dropIndex(l, v.card, p.Y)
@@ -124,14 +139,9 @@ func listColumn(l ListID, order *reorder[ListID], maxHeight func() float32) {
 	})
 	slot.OnDrop(func(v cardDrag, p ui.Point) { dropCard(v.card, l, dropIndex(l, v.card, p.Y)) })
 	slot.Children(func() {
-		col := ui.Column().Style(s.MaxHeight(maxHeight), s.Padding(tight, tight, 0), s.Radius(12), s.Background(mutedBG),
-			s.BorderWidth(1), s.BorderColor(borderColor), s.Overflow(s.Clip)).
+		col := ui.Column().Style(colStyles, targetStyles).
 			Label(func() string { return "List " + untitled(list(l).Title) }).
 			OnHover(hovering(spot{kind: spotList, id: int64(l)}))
-		col.Style(s.When(func() bool {
-			d := draggingCard.Get()
-			return d.card != 0 && d.list == l || pickMovingList(l)
-		}, s.BorderWidth(1.5), s.BorderColor(fg)))
 		ringed(col, selected(spot{kind: spotList, id: int64(l)}))
 		order.item(col, l)
 		col.Ref(&col)
@@ -161,6 +171,19 @@ func listColumn(l ListID, order *reorder[ListID], maxHeight func() float32) {
 }
 
 func listHead(l ListID) {
+	headStyles := s.Of(
+		s.Height(30), s.NoShrink(true), s.Padding(0, 0, 0, tight),
+		s.Gap(tight), s.Align(s.Center), s.Cursor(s.CursorGrab),
+	)
+	renameStyles := s.Of(
+		s.Grow(1), s.MinWidth(0), s.Padding(fused, tight), s.Translate(-tight, 0),
+		s.Radius(6), s.BorderWidth(1.5), s.BorderColor(fg),
+	)
+	titleStyles := s.Of(
+		font(13.5, fg), s.FontWeight(s.Semibold),
+		s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+	)
+
 	menu := func(m *ui.Menu) {
 		menuStyle(m)
 		m.Item("Add a card").OnClick(func() { startCard(l, -1) })
@@ -169,8 +192,7 @@ func listHead(l ListID) {
 		m.Separator()
 		m.Item("Archive list").OnClick(func() { archiveList(l) })
 	}
-	ui.Row().Style(s.Height(30), s.NoShrink(true), s.Padding(0, 0, 0, tight), s.Gap(tight), s.Align(s.Center),
-		s.Cursor(s.CursorGrab)).Children(func() {
+	ui.Row().Style(headStyles).Children(func() {
 		ui.Show(func() bool { return listRenaming.Get() == l }, func() {
 			end := func() {
 				if listRenaming.Peek() == l {
@@ -178,8 +200,7 @@ func listHead(l ListID) {
 					blur()
 				}
 			}
-			box := ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Padding(fused, tight), s.Translate(-tight, 0), s.Radius(6),
-				s.BorderWidth(1.5), s.BorderColor(fg))
+			box := ui.Box().Style(renameStyles)
 			box.OnPressOutside(end)
 			box.Children(func() {
 				t, value := bound(fmt.Sprintf("list-%d", l),
@@ -191,8 +212,7 @@ func listHead(l ListID) {
 				focusEnd(t, value, true)
 			})
 		}, func() {
-			ui.Text(func() string { return untitled(list(l).Title) }).
-				Style(font(13.5, fg), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			ui.Text(func() string { return untitled(list(l).Title) }).Style(titleStyles)
 		})
 		iconButton(iconDots, 26, 14, "List menu", nil).PopoverMenuButton(menu)
 	})
@@ -214,8 +234,13 @@ type cardEntry struct {
 }
 
 func listCards(l ListID, maxHeight func() float32) {
+	scrollStyles := s.Of(
+		s.Grow(0), s.Shrink(1), s.MinHeight(0),
+		s.MaxHeight(func() float32 { return maxHeight() - 84 }),
+	)
+
 	// The space around the cards is the gaps, so the column and scroll have none.
-	ui.ScrollView().Style(s.Grow(0), s.Shrink(1), s.MinHeight(0), s.MaxHeight(func() float32 { return maxHeight() - 84 })).Children(func() {
+	ui.ScrollView().Style(scrollStyles).Children(func() {
 		ui.For(func() []cardEntry {
 			var out []cardEntry
 			d, composer := draggingCard.Get(), cardComposer.Get()
@@ -264,7 +289,19 @@ var gapMotion = ui.Animate(&ui.Transition{
 
 // cardGap is the space before card c, or at the end for 0. Hovering it offers a new card there.
 func cardGap(l ListID, c CardID, offer bool) {
-	gap := ui.Box().Style(s.Height(tight), s.NoShrink(true), s.Width(s.Fill), s.Justify(s.Center))
+	gapStyles := s.Of(s.Height(tight), s.NoShrink(true), s.Width(s.Fill), s.Justify(s.Center))
+	shown := s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), gapMotion)
+	lineStyles := s.Of(
+		s.Width(s.Fill), s.Height(1), s.BorderWidth(1, 0, 0),
+		s.BorderColor(muted), s.BorderStyle(s.Dashed), shown,
+	)
+	buttonStyles := s.Of(
+		s.Attach(s.AnchorCenter, s.AnchorCenter), s.Width(28), s.Height(20), centered,
+		s.Radius(6), s.Background(secondaryBG), s.BorderWidth(1), s.BorderColor(inputColor),
+		s.Hover(s.Background(inputColor)), s.TextColor(fg), clickable, shown,
+	)
+
+	gap := ui.Box().Style(gapStyles)
 	if !offer {
 		return
 	}
@@ -278,20 +315,22 @@ func cardGap(l ListID, c CardID, offer bool) {
 	}
 	gap.Group().Style(clickable, s.ZIndex(1)).OnClick(add)
 	gap.Children(func() {
-		shown := s.Of(s.Opacity(0), s.GroupHover(s.Opacity(1)), gapMotion)
-		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.BorderWidth(1, 0, 0), s.BorderColor(muted),
-			s.BorderStyle(s.Dashed), shown)
-		ui.Box().Style(s.Attach(s.AnchorCenter, s.AnchorCenter), s.Width(28), s.Height(20), centered, s.Radius(6),
-			s.Background(secondaryBG), s.BorderWidth(1), s.BorderColor(inputColor), s.Hover(s.Background(inputColor)),
-			s.TextColor(fg), clickable, shown).
+		ui.Box().Style(lineStyles)
+		ui.Box().Style(buttonStyles).
 			Role(ui.RoleButton).Label("Add a card here").OnClick(add).
 			Children(func() { icon(iconPlusBold, 12) })
 	})
 }
 
 func dropSlot() {
-	ui.Box().Style(s.Width(s.Fill), s.NoShrink(true), s.Height(func() float32 { return max(draggingCard.Get().height, 40) }),
-		s.Radius(8), s.Background(cardBG.Alpha(0.6)), s.BorderWidth(1), s.BorderColor(inputColor), s.BorderStyle(s.Dashed))
+	slotStyles := s.Of(
+		s.Width(s.Fill), s.NoShrink(true), s.Radius(8),
+		s.Height(func() float32 { return max(draggingCard.Get().height, 40) }),
+		s.Background(cardBG.Alpha(0.6)), s.BorderStyle(s.Dashed),
+		s.BorderWidth(1), s.BorderColor(inputColor),
+	)
+
+	ui.Box().Style(slotStyles)
 }
 
 // faceState is all a card's face shows, so it's drawn anew only when that changes.
@@ -315,18 +354,38 @@ func faceOf(c CardID) faceState {
 func cardTile(c CardID) {
 	here := spot{kind: spotCard, id: int64(c)}
 	isSelected := selected(here)
-	tile := ui.Column().Group().Style(s.Width(s.Fill), s.NoShrink(true), s.Radius(8), s.BorderWidth(1), s.Shadow(cardShadow),
-		s.Overflow(s.Clip), clickable, slide,
-		s.Dynamic(func() s.Attr {
-			look := s.Of(s.Background(cardBG), s.BorderColor(borderColor), s.Hover(s.Background(cardHover)))
-			if picked(c) {
-				look = s.Of(s.Background(secondaryBG), s.BorderColor(muted))
-			}
-			if isSelected() || labelsOpen.Get().card == c {
-				look = s.Of(look, s.BorderWidth(1.5), s.BorderColor(fg))
-			}
-			return look
-		})).
+
+	tileStyles := s.Of(
+		s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip), clickable, slide,
+		s.Radius(8), s.BorderWidth(1), s.Shadow(cardShadow),
+	)
+	idleStyles := s.Of(s.Background(cardBG), s.BorderColor(borderColor), s.Hover(s.Background(cardHover)))
+	pickedStyles := s.Of(s.Background(secondaryBG), s.BorderColor(muted))
+	lookStyles := s.Dynamic(func() s.Attr {
+		if picked(c) {
+			return pickedStyles
+		}
+		return idleStyles
+	})
+	ringStyles := s.When(
+		func() bool { return isSelected() || labelsOpen.Get().card == c },
+		s.BorderWidth(1.5), s.BorderColor(fg),
+	)
+	checkStyles := s.Of(
+		s.Attach(s.AnchorTopRight, s.AnchorTopRight), s.Translate(-6, 6), s.Width(18), s.Height(18),
+		s.Radius(9), centered, s.Background(fg), s.TextColor(bg),
+	)
+	countStyles := s.Of(
+		s.Attach(s.AnchorBottomRight, s.AnchorBottomRight), s.Translate(-6, -6),
+		s.Height(22), s.MinWidth(22), s.Padding(0, fused),
+		s.Radius(11), centered, s.Background(fg),
+	)
+	numberStyles := s.Of(font(12, bg), s.FontWeight(s.Semibold))
+	piled := func() bool {
+		return draggingCard.Get().card == c && picked(c) && len(pickedInOrder()) > 1
+	}
+
+	tile := ui.Column().Group().Style(tileStyles, lookStyles, ringStyles).
 		Role(ui.RoleButton).Label(func() string { return untitled(card(c).Title) }).
 		OnHover(hovering(here))
 	tile.Ref(&tile)
@@ -377,13 +436,11 @@ func cardTile(c CardID) {
 			}))
 		})
 		ui.Show(func() bool { return picked(c) }, func() {
-			ui.Box().Style(s.Attach(s.AnchorTopRight, s.AnchorTopRight), s.Translate(-6, 6), s.Width(18), s.Height(18),
-				s.Radius(9), centered, s.Background(fg), s.TextColor(bg)).Children(func() { icon(iconCheck, 12) })
+			ui.Box().Style(checkStyles).Children(func() { icon(iconCheck, 12) })
 		})
-		ui.Show(func() bool { return draggingCard.Get().card == c && picked(c) && len(pickedInOrder()) > 1 }, func() {
-			ui.Box().Style(s.Attach(s.AnchorBottomRight, s.AnchorBottomRight), s.Translate(-6, -6), s.Height(22), s.MinWidth(22),
-				s.Padding(0, fused), s.Radius(11), centered, s.Background(fg)).Children(func() {
-				ui.Text(func() string { return fmt.Sprint(len(pickedInOrder())) }).Style(font(12, bg), s.FontWeight(s.Semibold))
+		ui.Show(piled, func() {
+			ui.Box().Style(countStyles).Children(func() {
+				ui.Text(func() string { return fmt.Sprint(len(pickedInOrder())) }).Style(numberStyles)
 			})
 		})
 	})
@@ -391,6 +448,8 @@ func cardTile(c CardID) {
 
 // cardFace is made anew whenever what it shows changes, so it takes values.
 func cardFace(n Card, labels []Label) {
+	titleStyles := s.Of(font(14, fg), s.FontWeight(s.Medium), s.LineHeight(1.35))
+
 	if cover := n.CoverPath; cover != "" {
 		ui.Image(func() ui.ImageSource { return bitmap(cover, 640) }).Fit(ui.Cover).
 			Style(s.Width(s.Fill), s.Height(120), s.NoShrink(true))
@@ -403,7 +462,7 @@ func cardFace(n Card, labels []Label) {
 				}
 			})
 		}
-		ui.Text(untitled(n.Title)).Style(font(14, fg), s.FontWeight(s.Medium), s.LineHeight(1.35))
+		ui.Text(untitled(n.Title)).Style(titleStyles)
 		if n.Body != "" || n.Items > 0 || n.Comments > 0 || n.Files > 0 {
 			ui.Row().Style(s.Gap(related), s.Align(s.Center)).Children(func() {
 				if n.Body != "" {
@@ -440,10 +499,17 @@ var fadeIn = s.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 15
 
 // composer is the field of what's being added, with its button and ×.
 func composer(draft *ui.Signal[string], label, verb string, size float32, add, cancel, change func()) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(tight), s.NoShrink(true), fadeIn).Children(func() {
-		ui.Box().Style(s.Width(s.Fill), s.Padding(tight, related), s.Radius(8), s.Background(cardBG), s.BorderWidth(1),
-			s.BorderColor(fg)).Children(func() {
-			t := textField(draft, fieldLook{size: size, color: fg, lh: 1.35}, fieldKeys{change: change, submit: add, cancel: cancel})
+	colStyles := s.Of(s.Width(s.Fill), s.Gap(tight), s.NoShrink(true), fadeIn)
+	boxStyles := s.Of(
+		s.Width(s.Fill), s.Padding(tight, related), s.Radius(8),
+		s.Background(cardBG), s.BorderWidth(1), s.BorderColor(fg),
+	)
+
+	look := fieldLook{size: size, color: fg, lh: 1.35}
+	keys := fieldKeys{change: change, submit: add, cancel: cancel}
+	ui.Column().Style(colStyles).Children(func() {
+		ui.Box().Style(boxStyles).Children(func() {
+			t := textField(draft, look, keys)
 			t.Label(label)
 			focusEnd(t, draft, false)
 		})
@@ -482,11 +548,18 @@ func startList(index int) {
 }
 
 func addListButton(b BoardID) {
-	row := ui.Row().Style(s.Width(listWidth), s.NoShrink(true), s.AlignSelf(s.Start), s.Height(44), s.Padding(0, inset),
-		s.Gap(tight), s.Align(s.Center), s.Radius(12), s.BorderWidth(1), s.BorderColor(inputColor), s.BorderStyle(s.Dashed),
-		s.Hover(s.Background(mutedBG)), clickable, hoverMuted, s.FontSize(13.5), slide).
-		Role(ui.RoleButton).Label("Add a list").OnClick(func() { startList(len(listsOf(b))) })
+	rowStyles := s.Of(
+		s.Width(listWidth), s.NoShrink(true), s.AlignSelf(s.Start), s.Height(44),
+		s.Padding(0, inset), s.Gap(tight), s.Align(s.Center),
+		s.Radius(12), s.BorderWidth(1), s.BorderColor(inputColor), s.BorderStyle(s.Dashed),
+		s.Hover(s.Background(mutedBG)), clickable, hoverMuted, s.FontSize(13.5), slide,
+	)
+
+	row := ui.Row().Style(rowStyles).Role(ui.RoleButton).Label("Add a list").
+		OnClick(func() { startList(len(listsOf(b))) })
+
 	ringed(row, selected(spot{kind: spotAddList}))
+
 	row.Children(func() {
 		icon(iconPlus, 14)
 		ui.Text("Add a list")
@@ -495,6 +568,11 @@ func addListButton(b BoardID) {
 
 // The new list's name field, standing where the list will go.
 func listComposerView(b BoardID) {
+	boxStyles := s.Of(
+		s.Width(listWidth), s.NoShrink(true), s.AlignSelf(s.Start), s.Padding(tight),
+		s.Radius(12), s.Background(mutedBG), s.BorderWidth(1), s.BorderColor(borderColor),
+	)
+
 	draft := ui.NewSignal("")
 	add := func() {
 		state, title := listComposer.Peek(), draft.Peek()
@@ -509,8 +587,8 @@ func listComposerView(b BoardID) {
 		listComposer.Set(listComposerState{})
 		blur()
 	}
-	ui.Column().Style(s.Width(listWidth), s.NoShrink(true), s.AlignSelf(s.Start), s.Padding(tight), s.Radius(12),
-		s.Background(mutedBG), s.BorderWidth(1), s.BorderColor(borderColor)).Children(func() {
-		composer(draft, "New list", "Add list", 14, add, cancel, nil)
-	}).ScrollIntoView(ui.ScrollIntoViewOptions{})
+	ui.Column().Style(boxStyles).
+		Children(func() {
+			composer(draft, "New list", "Add list", 14, add, cancel, nil)
+		}).ScrollIntoView(ui.ScrollIntoViewOptions{})
 }

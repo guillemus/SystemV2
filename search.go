@@ -138,17 +138,36 @@ var searchMotion = s.Of(ui.Animate(&ui.Transition{
 }), s.Enter(s.Opacity(0), s.Y(-6)), s.Exit(s.Opacity(0), s.Y(-6)))
 
 func searchPalette() {
+	scrimStyles := s.Of(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill),
+		s.Align(s.Center), s.PaddingTop(96), s.Background(s.RGBA(0, 0, 0, 153.0/255)),
+		s.LineHeight(1.3), s.TextColor(fg), scrimMotion,
+	)
+
 	ui.Show(searching, func() {
 		ui.Overlay(func() {
-			scrim := ui.Column().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill),
-				s.Align(s.Center), s.PaddingTop(96), s.Background(s.RGBA(0, 0, 0, 153.0/255)), s.LineHeight(1.3),
-				s.TextColor(fg), scrimMotion).Modal().Label("Close search").OnClick(closeSearch)
+			scrim := ui.Column().Style(scrimStyles).Modal().Label("Close search").OnClick(closeSearch)
 			scrim.Children(searchPanel)
 		})
 	})
 }
 
 func searchPanel() {
+	size := ui.Current().Size()
+
+	panelStyles := s.Of(
+		s.Width(680), s.Radius(14), s.Background(popoverBG), s.BorderWidth(1),
+		s.BorderColor(borderColor), s.Shadow(sheetShadow), s.Overflow(s.Clip), searchMotion,
+	)
+	barStyles := s.Of(
+		s.Width(s.Fill), s.Height(54), s.NoShrink(true), s.Padding(0, related, 0, inset),
+		s.Gap(related), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(borderColor),
+	)
+	scrollStyles := s.Of(
+		s.Width(s.Fill), s.Grow(0), s.Padding(tight, tight, tight, 0),
+		s.MaxHeight(func() float32 { return size.Get().Height - 260 }),
+	)
+
 	ui.Shortcut(ui.Cmd, ui.KeyK, closeSearch)
 	ui.Shortcut(ui.Cmd, ui.KeyF, closeSearch)
 	ui.Shortcut(0, ui.KeyEscape, closeSearch)
@@ -167,46 +186,46 @@ func searchPanel() {
 		}
 	}
 
-	panel := ui.Column().Style(s.Width(680), s.Radius(14), s.Background(popoverBG), s.BorderWidth(1), s.BorderColor(borderColor),
-		s.Shadow(sheetShadow), s.Overflow(s.Clip), searchMotion).Role(ui.RoleDialog).Label("Search").OnClick(func() {})
+	look := fieldLook{size: 17, color: fg, placeholder: "Search cards, comments and files"}
+	keys := fieldKeys{
+		change: func() { searchAt.Set(0) },
+		cancel: closeSearch,
+		submit: func() {
+			if i := picked(searchAt.Peek()); i >= 0 {
+				openHit(hits[i])
+			}
+		},
+		key: func(k ui.TextKey) bool {
+			switch {
+			case k.Key == ui.KeyDown && k.Mods == 0, k.Key == ui.KeyN && k.Mods == ui.Ctrl:
+				step(1)
+			case k.Key == ui.KeyUp && k.Mods == 0, k.Key == ui.KeyP && k.Mods == ui.Ctrl:
+				step(-1)
+			default:
+				return false
+			}
+			return true
+		},
+	}
+
+	panel := ui.Column().Style(panelStyles).Role(ui.RoleDialog).Label("Search").OnClick(func() {})
 	panel.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(54), s.NoShrink(true), s.Padding(0, related, 0, inset), s.Gap(related),
-			s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(borderColor)).Children(func() {
+		ui.Row().Style(barStyles).Children(func() {
 			icon(iconSearch, 15, s.TextColor(muted))
 			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				t := textField(searchQuery, fieldLook{size: 17, color: fg, placeholder: "Search cards, comments and files"},
-					fieldKeys{
-						change: func() { searchAt.Set(0) },
-						cancel: closeSearch,
-						submit: func() {
-							if i := picked(searchAt.Peek()); i >= 0 {
-								openHit(hits[i])
-							}
-						},
-						key: func(k ui.TextKey) bool {
-							switch {
-							case k.Key == ui.KeyDown && k.Mods == 0, k.Key == ui.KeyN && k.Mods == ui.Ctrl:
-								step(1)
-							case k.Key == ui.KeyUp && k.Mods == 0, k.Key == ui.KeyP && k.Mods == ui.Ctrl:
-								step(-1)
-							default:
-								return false
-							}
-							return true
-						},
-					})
+				t := textField(searchQuery, look, keys)
 				t.Label("Search cards, comments and files")
 				focusEnd(t, searchQuery, true)
 			})
 			iconButton(iconX, 28, 14, "Close", closeSearch)
 		})
 
-		size := ui.Current().Size()
 		type results struct {
 			q   string
 			rev int
 		}
-		ui.DynamicOn(func() results { return results{strings.TrimSpace(searchQuery.Get()), rev.Get()} }, func(r results) {
+		query := func() results { return results{strings.TrimSpace(searchQuery.Get()), rev.Get()} }
+		ui.DynamicOn(query, func(r results) {
 			ui.Untrack(func() int {
 				groups := find(r.q)
 				hits, rows = nil, nil
@@ -220,8 +239,7 @@ func searchPanel() {
 					})
 					return 0
 				}
-				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(0), s.Padding(tight, tight, tight, 0),
-					s.MaxHeight(func() float32 { return size.Get().Height - 260 })).Children(func() {
+				ui.ScrollView().Style(scrollStyles).Children(func() {
 					for _, g := range groups {
 						sectionLabel(g.name)
 						for _, h := range g.hits {
@@ -238,9 +256,12 @@ func searchPanel() {
 }
 
 func hitRow(h hit, i int, active func() bool) ui.Element {
-	row := ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(tight), s.Gap(related), s.Align(s.Center), s.Radius(8),
-		clickable, s.When(active, s.Background(accentBG))).
-		Role(ui.RoleMenuItem).Label(h.title).OnClick(func() { openHit(h) })
+	rowStyles := s.Of(
+		s.Width(s.Fill), s.NoShrink(true), s.Padding(tight), s.Gap(related),
+		s.Align(s.Center), s.Radius(8), clickable, s.When(active, s.Background(accentBG)),
+	)
+
+	row := ui.Row().Style(rowStyles).Role(ui.RoleMenuItem).Label(h.title).OnClick(func() { openHit(h) })
 	row.OnPointer(func(e ui.PointerEvent) {
 		if e.Kind == ui.PointerMove {
 			searchAt.Set(i)
