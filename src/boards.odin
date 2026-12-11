@@ -115,7 +115,9 @@ board_tile :: proc(b: Board_Id, index: int) {
 				txt(untitled(n.title), 14, n.title == "" ? MUTED : FG, .Medium, width = dui.grow())
 				if dui.presence(ui, hovered || open) {
 					more := icon_button(.Dots, 24, "Board menu", fill = ACCENT)
-					if more.clicked do dui.open_menu(ui, mid, more.id)
+					// context_menu places itself at a point and ignores open_menu's anchor.
+					r := more.rect
+					if more.clicked do dui.open_menu_at(ui, mid, {r.x, r.y + r.h})
 				}
 			}
 		}
