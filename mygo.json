@@ -1,0 +1,7 @@
+{
+  "name": "SystemV2",
+  "slug": "systemv2",
+  "identifier": "dev.systemv2.notes",
+  "version": "0.1.0",
+  "out": "build"
+}

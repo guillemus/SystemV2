@@ -12,13 +12,13 @@ let staged = $"($apps)/.SystemV2.app.new"
 let old = $"($apps)/.SystemV2.app.old"
 
 rm -rf $staged $old
-^ditto build/SystemV2.app $staged
+^ditto $"build/darwin-(^go env GOARCH | str trim)/SystemV2.app" $staged
 if ($target | path exists) { mv $target $old }
 
 mv $staged $target
 rm -rf $old
 
-^ln -sfn $"($target)/Contents/MacOS/systemv2" $"($bin)/systemv2"
+^ln -sfn $"($target)/Contents/MacOS/SystemV2" $"($bin)/systemv2"
 ^$lsregister -f $target
 
 let agents = $"($env.HOME)/.agents/skills"

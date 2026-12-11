@@ -1,125 +1,67 @@
 [tools]
-odin = "dev-2026-12"
+go = "1.27"
 
 # SV2_DB picks the store (default ~/Library/Application Support/SystemV2/boards.db),
 # SV2_SEED fills an empty one, SV2_NOW pins the date, SV2_SIZE fixes the window (WxH).
 [env]
-# dui, the UI library, checked out next to this repo.
-# dsql, the SQLite layer, is checked out next to it; build: holds the SQLite it links.
-LIBS = "-collection:libs={{config_root}}/../dui/build/dist -collection:dsql={{config_root}}/../dsql -collection:app={{config_root}}/src -collection:build={{config_root}}/build -define:DSQL_SQLITE_LIB=build:libsqlite3.a"
-
-[tasks."dui:sync"]
-description = "Pull the latest dui next to this repo and rebuild its dist"
-dir = "{{config_root}}/../dui"
-run = ["git pull --ff-only", "mise run dist"]
-
-[tasks."build:sqlite"]
-description = "Compile the vendored SQLite into build/libsqlite3.a"
-sources = ["vendor/sqlite/sqlite3.c", "vendor/sqlite/sqlite3.h"]
-outputs = ["build/libsqlite3.a"]
-run = [
-  "mkdir -p build",
-  '''
-  clang -c vendor/sqlite/sqlite3.c -o build/sqlite3.o \
-    -O2 \
-    -DSQLITE_THREADSAFE=0 \
-    -DSQLITE_DQS=0 \
-    -DSQLITE_DEFAULT_MEMSTATUS=0 \
-    -DSQLITE_OMIT_LOAD_EXTENSION \
-    -DSQLITE_OMIT_DEPRECATED \
-    -DSQLITE_OMIT_SHARED_CACHE
-  ''',
-  "rm -f build/libsqlite3.a",
-  "ar rcs build/libsqlite3.a build/sqlite3.o",
-  "rm build/sqlite3.o",
-]
+# Native UI only, so leave out the web engine.
+GOFLAGS = "-tags=mygo_nowebview"
 
 [tasks.build]
-description = "Build the optimized app, which is also the CLI, into build/systemv2"
-depends = ["build:sqlite"]
-run = 'odin build src -out:build/systemv2 -o:speed $LIBS'
-
-[tasks."build:fast"]
-description = "Build optimized but in separate modules into build/systemv2-fast: quicker to build, a bit slower to run"
-depends = ["build:sqlite"]
-run = 'odin build src -out:build/systemv2-fast -o:speed -use-separate-modules $LIBS'
-
-[tasks."build:dev"]
-description = "Build unoptimized into build/systemv2-dev"
-depends = ["build:sqlite"]
-run = 'odin build src -out:build/systemv2-dev -o:none -debug $LIBS'
-
-[tasks."build:test"]
-description = "Build unoptimized with dui's test harness into build/systemv2-test"
-depends = ["build:sqlite"]
-run = 'odin build src -out:build/systemv2-test -o:none -define:DUI_TEST=true $LIBS'
+description = "Package the app, which is also the CLI, as build/darwin-*/SystemV2.app"
+run = "go tool mygo build -skip-dmg"
 
 [tasks."build:icon"]
-description = "Render assets/icon.svg into assets/icon.png and assets/icon.icns"
+description = "Render assets/icon.svg into resources/icon.png"
 sources = ["assets/icon.svg"]
-outputs = ["assets/icon.png", "assets/icon.icns"]
+outputs = ["resources/icon.png"]
 run = "tools/icon.nu"
-
-[tasks."build:app"]
-description = "Package the optimized app into build/SystemV2.app"
-depends = ["build", "build:icon"]
-run = "tools/bundle.nu"
 
 # Development runs on build/dev.db, refilled with the sample boards on every run.
 [tasks.dev]
-description = "Build unoptimized and open it on a freshly filled dev store"
-depends = ["build:dev"]
+description = "Open the app on a freshly filled dev store"
 env = { SV2_DB = "{{config_root}}/build/dev.db" }
-run = ["./build/systemv2-dev seed sample", "./build/systemv2-dev"]
+run = ["go run . seed sample", "go run ."]
 
 [tasks."db:seed"]
 description = "Refill the dev store: mise run db:seed [sample|empty|big|edge]"
-depends = ["build:dev"]
 env = { SV2_DB = "{{config_root}}/build/dev.db" }
-run = "./build/systemv2-dev seed ${usage_scenario:-sample}"
+run = "go run . seed ${usage_scenario:-sample}"
 usage = 'arg "[scenario]" default="sample"'
 
 [tasks."open:main"]
-description = "Build and open the app on your real store"
-depends = ["build"]
-run = "./build/systemv2"
+description = "Open the app on your real store"
+run = "go run ."
 
 [tasks.check]
-description = "Type-check without building"
-run = 'odin check src -vet $LIBS'
+description = "Vet the Go code and the UI"
+run = ["go vet ./...", "go tool mygo vet"]
+
+[tasks.test]
+description = "Run the tests, with no window"
+run = "go test ./..."
 
 [tasks."test:shots"]
-description = "Save a screenshot of each screen into build/shots, hidden"
-depends = ["build:test"]
-run = "tools/shots.nu"
+description = "Save pictures of the screens into build/shots"
+run = "mkdir -p build/shots && SV2_SHOTS=\"$PWD/build/shots\" go test -count=1 ."
 
 [tasks."app:install"]
 description = "Install SystemV2.app, systemv2 into ~/.local/bin and the agent skill"
-depends = ["build:app"]
+depends = ["build"]
 run = "tools/install.nu"
 
-[tasks."app:install:fast"]
-description = "Like app:install, with the build:fast binary"
-depends = ["build:fast", "build:icon"]
-run = ["tools/bundle.nu build/systemv2-fast", "tools/install.nu"]
-
 [tasks."app:link"]
-description = "Link ~/.local/bin/systemv2 to build/systemv2"
+description = "Link ~/.local/bin/systemv2 to the build"
 depends = ["build"]
 run = """
 mkdir -p ~/.local/bin
-ln -sf "$PWD/build/systemv2" ~/.local/bin/systemv2
+ln -sf "$PWD/build/darwin-$(go env GOARCH)/SystemV2.app/Contents/MacOS/SystemV2" ~/.local/bin/systemv2
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "add ~/.local/bin to your PATH" ;; esac
 """
 
-[tasks.test]
-description = "Run the db tests"
-depends = ["build:sqlite"]
-run = 'odin test src/db -out:build/db-test -define:ODIN_TEST_THREADS=1 $LIBS'
-
 [tasks.format]
-description = "Format the Odin sources"
-run = "odinfmt -w src >/dev/null"
+description = "Format the Go sources"
+run = "gofmt -w *.go db"
 
 [tasks.clean]
 description = "Remove build/"
