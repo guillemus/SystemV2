@@ -39,6 +39,7 @@ Board_Row :: struct {
 	title:    string,
 	pos:      f32,
 	archived: i64,
+	pinned:   i64, // its place among the pinned boards, 0 when not one
 }
 
 List_Row :: struct {

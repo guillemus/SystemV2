@@ -187,6 +187,30 @@ open_file :: proc(i: int) {
 	run({"open", f.path})
 }
 
+// download puts a copy of a file in ~/Downloads, under a name not yet taken.
+download :: proc(i: int) {
+	f := file(i)
+	name := f.name
+	extension := filepath.ext(f.path)
+	if filepath.ext(name) == "" {
+		name = fmt.tprintf("%s%s", name, extension)
+	}
+
+	folder := fmt.tprintf("%s/Downloads", os.get_env("HOME", context.temp_allocator))
+	stem := strings.trim_suffix(name, filepath.ext(name))
+	target := fmt.tprintf("%s/%s", folder, name)
+	for n := 2; os.exists(target); n += 1 {
+		target = fmt.tprintf("%s/%s %d%s", folder, stem, n, filepath.ext(name))
+	}
+
+	if err := os.copy_file(target, f.path); err != nil {
+		log.warnf("copying %s to Downloads: %v", f.path, err)
+		dui.toast(ui, "Couldn't save to Downloads", {duration = 3})
+		return
+	}
+	dui.toast(ui, "Saved to Downloads", {duration = 2})
+}
+
 reveal :: proc(i: int) {
 	run({"open", "-R", file(i).path})
 }

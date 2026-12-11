@@ -97,6 +97,7 @@ board_tile :: proc(b: Board_Id, index: int) {
 		},
 	) {
 		hovered := dui.here(ui).hovered
+		if hovered do nav_hover(.Board, int(b))
 		tile_lists(b)
 		if renaming {
 			name_field(b)
@@ -126,6 +127,10 @@ board_tile :: proc(b: Board_Id, index: int) {
 			app.renaming = b
 			focus_field(id("board-name", int(b)), all = true)
 		}
+		pin_label := "Pin"
+		if n.pinned != 0 do pin_label = "Unpin"
+		if dui.menu_item(ui, pin_label) do pin_toggle(b)
+		if dui.menu_item(ui, "Copy reference") do reference_copy(board_reference(b))
 		if dui.menu_item(ui, "Archive") do archive_board(b)
 	}
 }

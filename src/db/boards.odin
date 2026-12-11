@@ -4,7 +4,7 @@ import "dsql:dsql"
 
 board_get :: proc(id: Board_Id, allocator := context.allocator) -> (board: Board_Row, err: Error) {
 	query :: `
-		SELECT id, title, pos, archived
+		SELECT id, title, pos, archived, pinned
 		FROM boards
 		WHERE id = ?`
 
@@ -15,7 +15,7 @@ board_get :: proc(id: Board_Id, allocator := context.allocator) -> (board: Board
 // The boards not archived, in their order.
 board_list :: proc(allocator := context.allocator) -> ([dynamic]Board_Row, Error) {
 	query :: `
-		SELECT id, title, pos, archived
+		SELECT id, title, pos, archived, pinned
 		FROM boards
 		WHERE archived = 0
 		ORDER BY pos, id`
@@ -37,8 +37,8 @@ board_pos_end :: proc() -> (pos: f32, err: Error) {
 
 board_create :: proc(title: string, pos: f32) -> (Board_Id, Error) {
 	query :: `
-		INSERT INTO boards (title, pos, archived)
-		VALUES (?, ?, 0)`
+		INSERT INTO boards (title, pos, archived, pinned)
+		VALUES (?, ?, 0, 0)`
 
 	id, err := dsql.insert(conn, query, title, pos)
 	return Board_Id(id), err
@@ -54,6 +54,15 @@ board_set_pos :: proc(id: Board_Id, pos: f32) -> Error {
 
 board_set_archived :: proc(id: Board_Id, at: i64) -> Error {
 	return dsql.exec(conn, `UPDATE boards SET archived = ? WHERE id = ?`, at, id)
+}
+
+board_pinned_end :: proc() -> (pinned: i64, err: Error) {
+	err = dsql.get(conn, &pinned, `SELECT coalesce(max(pinned), 0) + 1 FROM boards`)
+	return
+}
+
+board_set_pinned :: proc(id: Board_Id, pinned: i64) -> Error {
+	return dsql.exec(conn, `UPDATE boards SET pinned = ? WHERE id = ?`, pinned, id)
 }
 
 // Takes the board's lists, cards and labels with it.

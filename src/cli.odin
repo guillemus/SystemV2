@@ -23,20 +23,21 @@ Usage: systemv2 COMMAND [ARGS] [--json]
 
 Read
   ls [BOARD|LIST]
-  show CARD
+  show REF
   search QUERY
   sql QUERY
 Change
   add board|list|card|item|comment ...
   edit REF [--title T] [--body TEXT]
   mv CARD LIST
-  check|uncheck CARD N
+  check|uncheck CARD N, or ITEM
   label|unlabel CARD NAME...
   attach CARD PATH...
   archive|restore REF...
 
 REF is b12, l12 or c12 for a board, list or card, a bare number for a
-card, or a title: exact (any case), else a unique part.
+card, or a title: exact (any case), else a unique part. i12 is a
+checklist item and e12 a comment, which show and check take.
 --json prints JSON. A TEXT of - reads stdin. Exit 0 ok, 1 error, 2 usage.
 
 systemv2 COMMAND --help for details.
@@ -54,9 +55,10 @@ command_help :: proc(cmd: string) -> (string, bool) {
 `,
 			true
 	case "show":
-		return `Usage: systemv2 show CARD [--json]
+		return `Usage: systemv2 show REF [--json]
 
 A card: where it is, labels, description, checklist, files, comments.
+An item or comment ref shows its card, and a board or list ref lists it.
 `,
 			true
 	case "search":
@@ -71,7 +73,7 @@ file names.
 
 One read-only statement; rows print tab-separated under a header.
 
-  boards(id, title, pos, archived)
+  boards(id, title, pos, archived, pinned)
   lists(id, board, title, pos, archived)
   cards(id, list, title, body, pos, labels, cover, created, opened, archived)
   labels(id, board, slot, name, tint)
@@ -110,9 +112,10 @@ Moves a card to the end of a list, on any board.
 `, true
 	case "check", "uncheck":
 		return `Usage: systemv2 check CARD N
-       systemv2 uncheck CARD N
+       systemv2 check ITEM
+       systemv2 uncheck ...
 
-Ticks or unticks a card's N-th checklist item, from 1.
+Ticks or unticks a card's N-th checklist item, from 1, or the item i12.
 `,
 			true
 	case "label", "unlabel":
@@ -248,7 +251,7 @@ dispatch :: proc() {
 	case "ls":
 		cmd_ls(rest)
 	case "show":
-		if need(rest, 1, "show CARD") do if c := resolve_card(rest[0]); c != 0 do cmd_show(c)
+		if need(rest, 1, "show REF") do cmd_show_ref(rest[0])
 	case "search":
 		if need(rest, 1, "search QUERY") do cmd_search(strings.join(rest, " ", context.temp_allocator))
 	case "add":
@@ -258,6 +261,13 @@ dispatch :: proc() {
 	case "mv":
 		if need(rest, 2, "mv CARD LIST") do cmd_mv(rest[0], rest[1])
 	case "check", "uncheck":
+		if len(rest) == 1 {
+			if i, ok := numbered_ref(rest[0], 'i'); ok {
+				if item(i).id == 0 do fail("no item %s", rest[0])
+				else do set_item_done(i, cmd == "check")
+				return
+			}
+		}
 		if need(rest, 2, fmt.tprintf("%s CARD N", cmd)) do cmd_check(rest[0], rest[1], cmd == "check")
 	case "label", "unlabel":
 		if need(rest, 2, fmt.tprintf("%s CARD NAME...", cmd)) do cmd_label(rest[0], rest[1:], cmd == "label")
@@ -588,6 +598,51 @@ ls_json :: proc(ls: []List_Id) {
 	strings.write_string(b, "]\n")
 }
 
+// numbered_ref reads a ref such as i12, given its letter.
+@(private = "file")
+numbered_ref :: proc(ref: string, letter: u8) -> (int, bool) {
+	if len(ref) < 2 || ref[0] != letter do return 0, false
+
+	return strconv.parse_int(ref[1:])
+}
+
+@(private = "file")
+cmd_show_ref :: proc(ref: string) {
+	if i, ok := numbered_ref(ref, 'i'); ok {
+		entry := item(i)
+		if entry.id == 0 {
+			fail("no item %s", ref)
+			return
+		}
+		if !cli.json {
+			at := slice.linear_search(items_of(entry.card), i) or_else 0
+			line("%s is checklist item %d below: %s\n", ref, at + 1, entry.text)
+		}
+		cmd_show(entry.card)
+		return
+	}
+
+	if e, ok := numbered_ref(ref, 'e'); ok {
+		entry := event(e)
+		if entry.id == 0 {
+			fail("no comment %s", ref)
+			return
+		}
+		if !cli.json do line("%s is this comment, on the card below: %s\n", ref, entry.text)
+		cmd_show(entry.card)
+		return
+	}
+
+	_, is_board := numbered_ref(ref, 'b')
+	_, is_list := numbered_ref(ref, 'l')
+	if is_board || is_list {
+		cmd_ls({ref})
+		return
+	}
+
+	if c := resolve_card(ref); c != 0 do cmd_show(c)
+}
+
 @(private = "file")
 cmd_show :: proc(c: Card_Id) {
 	n := card(c)
@@ -601,7 +656,7 @@ cmd_show :: proc(c: Card_Id) {
 		strings.write_byte(b, '[')
 		for it, i in items_of(c) {
 			if i > 0 do strings.write_byte(b, ',')
-			strings.write_string(b, `{"text":`)
+			fmt.sbprintf(b, `{{"ref":"i%d","text":`, it)
 			jstr(b, item(it).text)
 			fmt.sbprintf(b, `,"done":%v}}`, item(it).done)
 		}
@@ -622,7 +677,13 @@ cmd_show :: proc(c: Card_Id) {
 		for e, i in events_of(c) {
 			ev := event(e)
 			if i > 0 do strings.write_byte(b, ',')
-			fmt.sbprintf(b, `{{"kind":"%s","at":%d,"text":`, ev.kind == .Comment ? "comment" : "activity", ev.at)
+			fmt.sbprintf(
+				b,
+				`{{"ref":"e%d","kind":"%s","at":%d,"text":`,
+				e,
+				ev.kind == .Comment ? "comment" : "activity",
+				ev.at,
+			)
 			jstr(b, ev.text)
 			strings.write_byte(b, '}')
 		}

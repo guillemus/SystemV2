@@ -193,6 +193,10 @@ styles :: proc() -> dui.Styles {
 	s.field.selection = SELECTION
 	s.field.selection_unfocused = with_alpha(SELECTION, 0.5)
 
+	s.scrollbar.track_width = 8
+	s.scrollbar.width = 4
+	s.scrollbar.active_width = 6
+	s.scrollbar.inset = 1
 	s.scrollbar.thumb = {255, 255, 255, 30}
 	s.scrollbar.thumb_hover = {255, 255, 255, 70}
 	s.scrollbar.band = {255, 255, 255, 8}
@@ -224,32 +228,40 @@ Icon :: enum u8 {
 	Trash,
 	Finder,
 	Restore,
+	Link,
+	Download,
+	Star,
+	Star_Filled,
 }
 
 @(private = "file")
 ICONS := [Icon]string {
-	.Search    = `<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>`,
-	.Plus      = `<path d="M5 12h14M12 5v14"/>`,
-	.Dots      = `<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>`,
-	.Board     = `<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 7v7M12 7v4M16 7v9"/>`,
-	.Comment   = `<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>`,
-	.Text      = `<path d="M4 6h16M4 12h16M4 18h10"/>`,
-	.Checklist = `<path d="m3 7 2 2 4-4M3 17l2 2 4-4M13 7h8M13 17h8"/>`,
-	.X         = `<path d="M6 6l12 12M18 6 6 18"/>`,
-	.Archive   = `<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>`,
-	.Clip      = `<path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/>`,
-	.Image     = `<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>`,
-	.Video     = `<rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 6-3v10l-6-3"/>`,
-	.Folder    = `<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>`,
-	.File      = `<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6"/>`,
-	.Play      = `<path d="M8 5v14l11-7Z" fill="currentColor"/>`,
-	.Back      = `<path d="m15 18-6-6 6-6"/>`,
-	.Next      = `<path d="m9 18 6-6-6-6"/>`,
-	.Pencil    = `<path d="M4 20h4L19 9l-4-4L4 16Z"/>`,
-	.Check     = `<path d="m5 12 5 5 9-10"/>`,
-	.Trash     = `<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>`,
-	.Finder    = `<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>`,
-	.Restore   = `<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/>`,
+	.Search      = `<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>`,
+	.Plus        = `<path d="M5 12h14M12 5v14"/>`,
+	.Dots        = `<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>`,
+	.Board       = `<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 7v7M12 7v4M16 7v9"/>`,
+	.Comment     = `<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>`,
+	.Text        = `<path d="M4 6h16M4 12h16M4 18h10"/>`,
+	.Checklist   = `<path d="m3 7 2 2 4-4M3 17l2 2 4-4M13 7h8M13 17h8"/>`,
+	.X           = `<path d="M6 6l12 12M18 6 6 18"/>`,
+	.Archive     = `<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>`,
+	.Clip        = `<path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/>`,
+	.Image       = `<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>`,
+	.Video       = `<rect x="2" y="5" width="14" height="14" rx="2"/><path d="m16 10 6-3v10l-6-3"/>`,
+	.Folder      = `<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>`,
+	.File        = `<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6"/>`,
+	.Play        = `<path d="M8 5v14l11-7Z" fill="currentColor"/>`,
+	.Back        = `<path d="m15 18-6-6 6-6"/>`,
+	.Next        = `<path d="m9 18 6-6-6-6"/>`,
+	.Pencil      = `<path d="M4 20h4L19 9l-4-4L4 16Z"/>`,
+	.Check       = `<path d="m5 12 5 5 9-10"/>`,
+	.Trash       = `<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>`,
+	.Finder      = `<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>`,
+	.Restore     = `<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/>`,
+	.Link        = `<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>`,
+	.Download    = `<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>`,
+	.Star        = `<path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.2 6-5.5-3-5.5 3 1.2-6L3.2 9.4l6.1-.8Z"/>`,
+	.Star_Filled = `<path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.2 6-5.5-3-5.5 3 1.2-6L3.2 9.4l6.1-.8Z" fill="currentColor"/>`,
 }
 
 @(private = "file")
@@ -442,8 +454,8 @@ section_label :: proc(label: string) {
 }
 
 // top_bar is the bar over every screen: the logo and "Boards" on the
-// Boards screen, or the way back to it and where you are, with the search
-// pill at its end.
+// Boards screen, or the way back to it and where you are, then the search
+// pill, with the pinned boards at its end.
 TOP :: 52
 
 top_bar :: proc(title := "") {
@@ -464,9 +476,9 @@ top_bar :: proc(title := "") {
 			border_sides = {0, 0, 0, 1},
 		},
 	) {
-		// Equal room on both sides keeps search in the middle of the window.
-		search := min(ui.size.x * 0.34, SEARCH_MAX)
-		side := max((ui.size.x - 2 * INSET - search) / 2 - INSET, 0)
+		// A fixed width, so search stays put from board to board.
+		side := clamp(ui.size.x * 0.25, 320, 360)
+		search := clamp(ui.size.x * 0.4 - 220, 150, 420)
 		left := dui.Box {
 			width   = dui.fixed(side),
 			padding = {leading, 0, 0, 0},
@@ -474,16 +486,15 @@ top_bar :: proc(title := "") {
 			align   = .Center,
 			clip    = true,
 		}
-		if dui.row(ui, left) do crumbs(title, home)
+		if dui.row(ui, left) do crumbs(title, home, side - leading)
 		search_pill(search)
-		dui.spacer(ui)
+		room := max(ui.size.x - side - search - 4 * INSET, 0)
+		if dui.row(ui, {width = dui.grow(), justify = .End, align = .Center, clip = true}) do pins_bar(room)
 	}
 }
 
-SEARCH_MAX :: 560
-
 @(private = "file")
-crumbs :: proc(title: string, home: bool) {
+crumbs :: proc(title: string, home: bool, room: f32) {
 	logo(26)
 	// The same box on every screen, so "Boards" doesn't move when it
 	// stops being a link.
@@ -503,11 +514,33 @@ crumbs :: proc(title: string, home: bool) {
 	) {
 		txt("Boards", 15, hover_c(home || dui.here(ui).hovered), .Semibold)
 	}
-	if !home {
-		if dui.interact(ui, ui.last_id).clicked do go_boards()
-		txt("/", 15, INPUT)
+	if home do return
+
+	if dui.interact(ui, ui.last_id).clicked do go_boards()
+	txt("/", 15, INPUT)
+
+	if app.screen != .Board {
 		txt(untitled(title), 15, FG, .Semibold, width = dui.fit(0, 600))
+		return
 	}
+
+	b := app.board
+	// What the logo, "Boards", the slash, the star and the gaps take.
+	title_room := max(room - 170, 40)
+	if dui.box(ui, {width = dui.fit(0, title_room), height = dui.fixed(30), justify = .Center}) {
+		txt(untitled(title), 15, FG, .Semibold, width = dui.fit(0, title_room))
+	}
+	if dui.context_menu(ui, {id = id("crumb-menu")}) {
+		if dui.menu_item(ui, "Copy reference") do reference_copy(board_reference(b))
+	}
+
+	star := Icon.Star
+	label := "Pin board"
+	if board(b).pinned != 0 {
+		star = .Star_Filled
+		label = "Unpin board"
+	}
+	if icon_button(star, 26, label).clicked do pin_toggle(b)
 }
 
 search_pill :: proc(w: f32) {

@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:mem"
 import "core:mem/virtual"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -338,8 +339,94 @@ move_card :: proc(c: Card_Id, l: List_Id, index: int) {
 	for x in cards_of(l) do if x != c do append(&ps, card(x).pos)
 	check(db.begin())
 	wrote(db.card_move(c, l, pos_before(ps[:], index)))
-	if from != l do activity(c, fmt.tprintf("Moved from %s to %s", untitled(list(from).title), untitled(list(l).title)))
+	note_card_moved(c, from)
 	check(db.commit())
+}
+
+note_card_moved :: proc(c: Card_Id, from: List_Id) {
+	to := card(c).list
+	if from == to do return
+
+	activity(c, fmt.tprintf("Moved from %s to %s", untitled(list(from).title), untitled(list(to).title)))
+}
+
+// move_cards puts cards together, in the order given, into list l before its index-th other
+// card. It leaves no note of the move, and writes nothing when they're already there.
+move_cards :: proc(cards: []Card_Id, l: List_Id, index: int) {
+	rest := make([dynamic]Card_Id, context.temp_allocator)
+	for c in cards_of(l) {
+		if !slice.contains(cards, c) do append(&rest, c)
+	}
+	at := clamp(index, 0, len(rest))
+
+	wanted := make([dynamic]Card_Id, context.temp_allocator)
+	append(&wanted, ..rest[:at])
+	append(&wanted, ..cards)
+	append(&wanted, ..rest[at:])
+	if slice.equal(wanted[:], cards_of(l)) do return
+
+	room := f32(len(cards) + 1)
+	low: f32 = 0
+	if at > 0 {
+		low = card(rest[at - 1]).pos
+	} else if len(rest) > 0 {
+		low = card(rest[0]).pos - room
+	}
+	high := low + room
+	if at < len(rest) {
+		high = card(rest[at]).pos
+	}
+
+	check(db.begin())
+	for c, i in cards {
+		wrote(db.card_move(c, l, low + (high - low) * f32(i + 1) / room))
+	}
+	check(db.commit())
+}
+
+// duplicate_card copies a card, all but its comments and history, before the index-th card of l.
+duplicate_card :: proc(source: Card_Id, l: List_Id, index: int) -> Card_Id {
+	original := card(source)
+	source_board := board_of(source)
+	target_board := list(l).board
+	source_labels := card_labels(source)
+
+	check(db.begin())
+	copy_id := new_card(l, original.title, index)
+	set_card_body(copy_id, original.body)
+
+	for source_label in source_labels {
+		wanted := label(source_label)
+		target_label := source_label
+		if source_board != target_board {
+			target_label = 0
+			for other in labels_of(target_board) {
+				if label(other).name == wanted.name do target_label = other
+			}
+			if target_label == 0 {
+				target_label = new_label(target_board, wanted.name)
+				set_label_tint(target_label, wanted.tint)
+			}
+		}
+		toggle_label(copy_id, target_label)
+	}
+
+	for source_item in items_of(source) {
+		original_item := item(source_item)
+		new_item := add_item(copy_id, original_item.text)
+		set_item_done(new_item, original_item.done)
+	}
+
+	for source_file in files_of(source) {
+		attached := file(source_file)
+		attached.card = copy_id
+		new_file, err := db.file_create(attached)
+		wrote(err)
+		if source_file == original.cover do set_card_cover(copy_id, new_file)
+	}
+	check(db.commit())
+
+	return copy_id
 }
 
 activity :: proc(c: Card_Id, text: string) {
@@ -437,7 +524,12 @@ toggle_label :: proc(c: Card_Id, l: Label_Id) {
 
 // Archiving and deleting.
 
-archive_board :: proc(b: Board_Id) {wrote(db.board_set_archived(b, now()))}
+archive_board :: proc(b: Board_Id) {
+	if board(b).pinned != 0 do set_board_pinned(b, 0)
+	wrote(db.board_set_archived(b, now()))
+}
+
+set_board_pinned :: proc(b: Board_Id, pinned: i64) {wrote(db.board_set_pinned(b, pinned))}
 archive_list :: proc(l: List_Id) {wrote(db.list_set_archived(l, now()))}
 archive_card :: proc(c: Card_Id) {wrote(db.card_set_archived(c, now()))}
 
@@ -594,6 +686,11 @@ day_of :: proc(t: Time) -> int {
 
 MONTHS := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
 WEEKDAYS := [7]string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
+
+date_text :: proc(t: Time) -> string {
+	tm := local(t)
+	return fmt.tprintf("%s %d, %d", MONTHS[tm.tm_mon], tm.tm_mday, tm.tm_year + 1900)
+}
 
 // ago says when t was: "Just now", "2h ago", "Yesterday", "Mon", "Nov 14".
 ago :: proc(t: Time) -> string {

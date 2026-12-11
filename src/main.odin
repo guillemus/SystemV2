@@ -196,6 +196,7 @@ frame :: proc(u: ^dui.UI) {
 	probe_take()
 	history_begin()
 	global_keys()
+	pick_begin()
 	nav_begin()
 
 	if dui.column(ui, {width = dui.grow(), height = dui.grow(), fill = BG}) {
@@ -213,8 +214,10 @@ frame :: proc(u: ^dui.UI) {
 	label_picker()
 	search_palette()
 	nav_keys()
+	dui.toasts(ui)
 
 	history_commit()
+	pick_end_frame()
 	edit_end_frame()
 
 	save_place()

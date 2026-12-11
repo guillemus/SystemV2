@@ -53,7 +53,8 @@ history_commit :: proc(typing := true) {
 		hist.at = place()
 		return
 	}
-	fid := typing ? editing_id() : 0
+	fid: Id
+	if typing do fid = history_field()
 	n := len(hist.undo)
 	if fid != 0 && n > 0 && hist.undo[n - 1].fid == fid && len(hist.redo) == 0 {
 		last := &hist.undo[n - 1]
@@ -72,13 +73,41 @@ history_commit :: proc(typing := true) {
 	hist.at = place()
 }
 
+// history_field is what the changes being made belong to: one run of them is one step.
+@(private = "file")
+history_field :: proc() -> Id {
+	if run := pick_run(); run != 0 do return run
+
+	return editing_id()
+}
+
 // history_begin stops a typing run once its field loses focus.
 history_begin :: proc() {
-	if n := len(hist.undo); n > 0 && hist.undo[n - 1].fid != editing_id() do hist.undo[n - 1].fid = 0
+	if n := len(hist.undo); n > 0 && hist.undo[n - 1].fid != history_field() {
+		hist.undo[n - 1].fid = 0
+	}
+}
+
+// history_cancel takes back the latest step if it belongs to run, leaving nothing to redo.
+history_cancel :: proc(run: Id) {
+	history_commit()
+
+	count := len(hist.undo)
+	if count == 0 || hist.undo[count - 1].fid != run do return
+
+	step := pop(&hist.undo)
+	new_from, new_to, err := db.history_apply(step.from, step.to)
+	check(err)
+	changed()
+	if err != .None do return
+
+	check(db.history_drop(new_from, new_to))
+	hist.mark = log_mark()
 }
 
 @(private = "file")
 history_step :: proc(from, to: ^[dynamic]Step, undo: bool) {
+	pick_drop()
 	history_commit()
 	if len(from) == 0 do return
 	s := pop(from)

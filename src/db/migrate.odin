@@ -9,7 +9,10 @@ import "dsql:dsql"
 SCHEMA :: #load("schema.sql", string)
 
 @(private, rodata)
-migrations := [?]string{CONSTRAINTS}
+migrations := [?]string{CONSTRAINTS, PINNED}
+
+@(private)
+PINNED :: `ALTER TABLE boards ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`
 
 // The tables the app made from its structs before schema.sql: nullable columns, no keys, and
 // ids that could be reused. Rows whose parent is gone were never shown and are dropped.

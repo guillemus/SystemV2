@@ -21,7 +21,7 @@ board_screen :: proc() {
 	}
 	top_bar(untitled(board(b).title))
 	if d, _, ok := dui.drag_missed(ui, Card_Drag); ok && drop_at.list != 0 {
-		move_card(d.card, drop_at.list, drop_at.index)
+		pick_drag_drop(d.card, drop_at.list, drop_at.index)
 	}
 	drop_at = {}
 	lists := lists_of(b)
@@ -62,14 +62,52 @@ board_screen :: proc() {
 	board_nodes[0] = ui.last_id
 	list_ghost(lists)
 	card_ghost()
+	pick_hint()
 	// Last, as adding a list changes `lists`.
 	if submit {
-		new_list(b, app.draft, app.list_at)
-		app.list_at += 1
-		set_ui(&app.draft, "")
-		edit_set(id("add-list"), "")
-		focus_field(id("add-list"))
+		added := new_list(b, app.draft, app.list_at)
+		start_card(added)
+		reveal_list = added
+		reveal_frames = 2
 	}
+}
+
+// A new list scrolls into view, once it has been laid out.
+@(private = "file")
+reveal_list: List_Id
+@(private = "file")
+reveal_frames: int
+
+hovered_card :: proc() -> Card_Id {
+	if app.screen != .Board do return 0
+
+	for l in lists_of(app.board) {
+		for c in cards_of(l) {
+			tile := card_ids[c] or_continue
+			if dui.interact(ui, tile).hovered do return c
+		}
+	}
+	return 0
+}
+
+hovered_list :: proc() -> List_Id {
+	if app.screen != .Board do return 0
+
+	pointer := dui.pointer_pos(ui)
+	for l in lists_of(app.board) {
+		column := list_ids[l] or_continue
+		rect := dui.interact(ui, column).rect
+		inside_x := pointer.x >= rect.x && pointer.x < rect.x + rect.w
+		inside_y := pointer.y >= rect.y && pointer.y < rect.y + rect.h
+		if inside_x && inside_y do return l
+	}
+	return 0
+}
+
+// Whether card c is being dragged, alone or as part of the selection.
+@(private = "file")
+dragged_along :: proc(c, dragged: Card_Id) -> bool {
+	return c == dragged || (picked(dragged) && picked(c))
 }
 
 // The board's scroll area and its row of lists, as last drawn: what's under
@@ -147,14 +185,28 @@ plus_id: Id
 card_gap :: proc(l: List_Id, index: int, key: u64, offer: bool) {
 	if dui.column(
 		ui,
-		{width = dui.grow(), height = dui.fixed(TIGHT), justify = .Center, clickable = offer, cursor = offer ? .Pointer : .Default, key = key},
+		{
+			width = dui.grow(),
+			height = dui.fixed(TIGHT),
+			justify = .Center,
+			clickable = offer,
+			cursor = offer ? .Pointer : .Default,
+			key = key,
+		},
 	) {
 		gap := dui.here(ui)
 		if offer && gap.hovered do gap_at = {l, index, gap.id}
 		on := offer && (gap.hovered || gap_at.id == gap.id && dui.interact(ui, plus_id).hovered)
 		// Keyed by the composer opening: that moves the gap away, and its line must not follow.
-		if dui.presence(ui, on, {timing = gap_timing(on), key = u64(app.card_opened), width = dui.grow(), height = dui.fixed(1)}) {
-			dui.leaf(ui, {width = dui.grow(), height = dui.fixed(1), border = MUTED, border_width = 1, border_style = .Dashed})
+		if dui.presence(
+			ui,
+			on,
+			{timing = gap_timing(on), key = u64(app.card_opened), width = dui.grow(), height = dui.fixed(1)},
+		) {
+			dui.leaf(
+				ui,
+				{width = dui.grow(), height = dui.fixed(1), border = MUTED, border_width = 1, border_style = .Dashed},
+			)
 		}
 	}
 	if offer && dui.interact(ui, ui.last_id).clicked do gap_clicked = {l, index, ui.last_id}
@@ -212,14 +264,26 @@ card_tile :: proc(c: Card_Id, slide: dui.Transition) -> Id {
 	mid := id("card-menu", int(c))
 	sel := selected(.Card, int(c))
 	held := sel || dui.menu_open(ui, mid) || app.labels_for == c
+	chosen := picked(c)
+	border := BORDER
+	border_width: f32 = 1
+	fill := CARD
+	if chosen {
+		border = MUTED
+		fill = SECONDARY
+	}
+	if held {
+		border = RING
+		border_width = 1.5
+	}
 	if dui.column(
 		ui,
 		{
 			width = dui.grow(),
 			radius = 8,
-			fill = CARD,
-			border = held ? RING : BORDER,
-			border_width = held ? 1.5 : 1,
+			fill = fill,
+			border = border,
+			border_width = border_width,
 			hover = {fill = CARD_HOVER},
 			shadow = {color = {0, 0, 0, 90}, offset = {0, 1}},
 			clip = true,
@@ -232,16 +296,48 @@ card_tile :: proc(c: Card_Id, slide: dui.Transition) -> Id {
 		},
 	) {
 		card_face(c)
+		if chosen do picked_mark()
 	}
 	cid := ui.last_id
 	show_selected(sel)
 	dui.drag_source(ui, Card_Drag{c}, 6)
-	if dui.interact(ui, cid).clicked do open_card(c)
+	if dui.interact(ui, cid).clicked {
+		if .Shift in ui.mods || .Cmd in ui.mods {
+			pick_toggle(c)
+		} else {
+			pick_clear()
+			open_card(c)
+		}
+	}
 	if dui.context_menu(ui, {id = mid}) {
+		// On a selected card, the menu acts on the whole selection.
+		cards := []Card_Id{c}
+		if picked(c) do cards = pick_ordered()
+
+		if dui.menu_item(ui, "Copy reference") do cards_copy(cards)
 		if dui.menu_item(ui, "Labels") do open_labels(c, dui.interact(ui, cid).rect)
-		if dui.menu_item(ui, "Archive") do archive_card(c)
+		if dui.menu_item(ui, "Archive") {
+			for chosen_card in cards do archive_card(chosen_card)
+		}
 	}
 	return cid
+}
+
+@(private = "file")
+picked_mark :: proc() {
+	mark := dui.Box {
+		position = .Absolute,
+		anchor   = {1, 0},
+		pivot    = {1, 0},
+		offset   = {-6, 6},
+		width    = dui.fixed(18),
+		height   = dui.fixed(18),
+		radius   = 9,
+		align    = .Center,
+		justify  = .Center,
+		fill     = PRIMARY,
+	}
+	if dui.box(ui, mark) do icon(.Check, 12, BG, 2.6)
 }
 
 // SLIDE moves cards and lists to their new place instead of jumping there,
@@ -288,11 +384,58 @@ card_face :: proc(c: Card_Id) {
 card_ghost :: proc() {
 	drag, dragging := dui.dragging(ui, Card_Drag)
 	if !dragging do return
-	preview := dui.Drag_Preview {
-		box = {radius = 8, fill = CARD_HOVER, border = INPUT, border_width = 1, clip = true},
+
+	count := 1
+	if picked(drag.card) do count = len(pick_ordered())
+
+	face := dui.Box {
+		width        = dui.grow(),
+		radius       = 8,
+		fill         = CARD_HOVER,
+		border       = INPUT,
+		border_width = 1,
+		clip         = true,
+	}
+	if count == 1 {
+		preview := dui.Drag_Preview {
+			box  = face,
+			lift = LIFT,
+		}
+		if dui.drag_preview(ui, preview) do card_face(drag.card)
+		return
+	}
+
+	// Several cards travel as a stack, with their number on it.
+	stack := dui.Drag_Preview {
 		lift = LIFT,
 	}
-	if dui.drag_preview(ui, preview) do card_face(drag.card)
+	if dui.drag_preview(ui, stack) {
+		behind := min(count - 1, 2)
+		for depth := behind; depth > 0; depth -= 1 {
+			under := face
+			under.position = .Absolute
+			under.offset = {f32(depth) * 6, f32(depth) * 6}
+			under.width = dui.fixed(ui.drag.rect.w)
+			under.height = dui.fixed(ui.drag.rect.h)
+			under.key = u64(depth)
+			if dui.box(ui, under) {}
+		}
+		if dui.column(ui, face) do card_face(drag.card)
+
+		badge_box := dui.Box {
+			position = .Absolute,
+			anchor   = {1, 0},
+			pivot    = {0.5, 0.5},
+			height   = dui.fixed(22),
+			width    = dui.fit(22, 0),
+			padding  = {FUSED, 0, FUSED, 0},
+			radius   = 11,
+			align    = .Center,
+			justify  = .Center,
+			fill     = PRIMARY,
+		}
+		if dui.box(ui, badge_box) do txt(fmt.tprintf("%d", count), 12, BG, .Semibold)
+	}
 }
 
 // How a dragged card, list or board rises under the pointer.
@@ -307,7 +450,11 @@ LIFT :: dui.Look {
 @(private = "file")
 list_ghost :: proc(lists: []List_Id) {
 	held, dragging := dui.dragging(ui, dui.Reorder_Drag)
-	if !dragging || held.index < 0 || held.index >= len(lists) do return
+	// A checklist item being dragged is a reorder too.
+	if !dragging || held.list != board_nodes[1] do return
+
+	if held.index < 0 || held.index >= len(lists) do return
+
 	l := lists[held.index]
 	preview := dui.Drag_Preview {
 		box = {
@@ -353,7 +500,7 @@ list_column :: proc(l: List_Id, max_h: f32) {
 			target = 0
 			k := 0
 			for c in cards {
-				if c == drag.card do continue
+				if dragged_along(c, drag.card) do continue
 				if cid, ok := card_ids[c]; ok {
 					cr := dui.interact(ui, cid).rect
 					if p.y > cr.y + cr.h / 2 do target = k + 1
@@ -365,16 +512,21 @@ list_column :: proc(l: List_Id, max_h: f32) {
 	}
 
 	sel := selected(.List, int(l))
+	lit := sel || target >= 0 || pick_moving_list(l)
+	// A scroll bar that takes room gets it from the right padding, so cards keep their width.
+	bar_room: f32 = TIGHT
+	if dui.scrollbars_always(ui) do bar_room = 0
+
 	if dui.column(
 		ui,
 		{
 			width = dui.grow(),
 			height = dui.fit(0, max_h),
-			padding = dui.all(TIGHT),
+			padding = {TIGHT, TIGHT, 0, TIGHT},
 			radius = 12,
 			fill = MUTED_BG,
-			border = sel || target >= 0 ? RING : BORDER,
-			border_width = sel || target >= 0 ? 1.5 : 1,
+			border = lit ? RING : BORDER,
+			border_width = lit ? 1.5 : 1,
 			clip = true,
 			transition = SLIDE,
 		},
@@ -383,10 +535,16 @@ list_column :: proc(l: List_Id, max_h: f32) {
 		// The space around the cards is card_gaps, so the column and scroll have none.
 		composing := app.adding_card == l
 		slide := composing ? PART : SLIDE
-		if dui.scroll(ui, {width = dui.grow(), height = dui.fit(0, max_h - 84), key = u64(l)}) {
+		cards_box := dui.Box {
+			width   = dui.grow(),
+			height  = dui.fit(0, max_h - 84),
+			padding = {0, 0, bar_room, 0},
+			key     = u64(l),
+		}
+		if dui.scroll(ui, cards_box, gutter = .Stable) {
 			k := 0
 			for c in cards {
-				if dragging && c == drag.card do continue
+				if dragging && dragged_along(c, drag.card) do continue
 				if k == target {
 					card_gap(l, k, 0xd5107, !dragging)
 					drop_slot(drag.card)
@@ -411,8 +569,10 @@ list_column :: proc(l: List_Id, max_h: f32) {
 		}
 		if app.adding_card != l {
 			on := selected(.Add_Card, int(l))
-			if add_row("Add a card", ring = on) do start_card(l)
-			show_selected(on)
+			if dui.box(ui, {width = dui.grow(), padding = {0, 0, TIGHT, 0}}) {
+				if add_row("Add a card", ring = on) do start_card(l)
+				show_selected(on)
+			}
 		}
 		gap_button(l, !dragging)
 		if gap_clicked.list == l {
@@ -422,6 +582,12 @@ list_column :: proc(l: List_Id, max_h: f32) {
 	}
 	list_ids[l] = ui.last_id
 	show_selected(sel)
+	if reveal_list == l {
+		dui.scroll_into_view(ui, ui.last_id)
+		dui.wake(ui, ui.time + 0.01)
+		reveal_frames -= 1
+		if reveal_frames <= 0 do reveal_list = 0
+	}
 }
 
 @(private = "file")
@@ -448,18 +614,28 @@ list_head :: proc(l: List_Id) {
 		{
 			width = dui.grow(),
 			height = dui.fixed(30),
-			padding = {RELATED, 0, 0, 0},
+			padding = {RELATED, 0, TIGHT, 0},
 			gap = TIGHT,
 			align = .Center,
 			cursor = .Grab,
 		},
 	) {
 		if app.list_rename == l {
-			f := edit_field(fid, n.title, {size = 13.5, color = FG, w = .Semibold})
-			if f.changed do set_list_title(l, f.text)
-			if f.submitted || f.cancelled || !focused(fid) {
-				app.list_rename = 0
-				blur_field()
+			naming := dui.Box {
+				width        = dui.grow(),
+				padding      = {TIGHT, FUSED, TIGHT, FUSED},
+				translate    = {-TIGHT, 0},
+				radius       = 6,
+				border       = RING,
+				border_width = 1.5,
+			}
+			if dui.box(ui, naming) {
+				f := edit_field(fid, n.title, {size = 13.5, color = FG, w = .Semibold})
+				if f.changed do set_list_title(l, f.text)
+				if f.submitted || f.cancelled || !focused(fid) {
+					app.list_rename = 0
+					blur_field()
+				}
 			}
 		} else {
 			if dui.box(ui, {width = dui.grow(), height = dui.grow(), justify = .Center, key = u64(l)}) {
@@ -472,6 +648,7 @@ list_head :: proc(l: List_Id) {
 		if dui.menu(ui, more, {align = .Start}) {
 			if dui.menu_item(ui, "Add a card") do start_card(l)
 			if dui.menu_item(ui, "Rename list") do rename_list(l)
+			if dui.menu_item(ui, "Copy reference") do list_copy(l)
 			dui.menu_separator(ui)
 			if dui.menu_item(ui, "Archive list") do archive_list(l)
 		}
@@ -514,7 +691,9 @@ card_composer :: proc(l: List_Id) {
 	add, cancel: bool
 	// A gap of its own below it, and it fades in as the cards under it make room.
 	if dui.presence(ui, true, {timing = {duration = 0.17}, key = u64(app.card_opened), width = dui.grow()}) {
-		add, cancel = composer(fid, "Add card")
+		f: Ed
+		f, add, cancel = composer(fid, app.draft, "Add card")
+		if f.changed do set_ui(&app.draft, f.text)
 	}
 	if add && app.draft != "" {
 		new_card(l, app.draft, app.card_at)
@@ -585,7 +764,8 @@ list_composer :: proc() -> (submit: bool) {
 			border_width = 1,
 		},
 	) {
-		add, cancel := composer(id("add-list"), "Add list")
+		f, add, cancel := composer(id("add-list"), app.draft, "Add list")
+		if f.changed do set_ui(&app.draft, f.text)
 		submit = add && app.draft != ""
 		if cancel {
 			app.adding_list = false
@@ -596,7 +776,7 @@ list_composer :: proc() -> (submit: bool) {
 }
 
 // composer is the field of what's being added, with its button and ×.
-composer :: proc(fid: Id, verb: string) -> (add, cancel: bool) {
+composer :: proc(fid: Id, text, verb: string, size: f32 = 14) -> (f: Ed, add, cancel: bool) {
 	if dui.column(ui, {width = dui.grow(), gap = TIGHT}) {
 		if dui.box(
 			ui,
@@ -609,8 +789,7 @@ composer :: proc(fid: Id, verb: string) -> (add, cancel: bool) {
 				border_width = 1,
 			},
 		) {
-			f := edit_field(fid, app.draft, {size = 14, color = FG, lh = 1.35})
-			if f.changed do set_ui(&app.draft, f.text)
+			f = edit_field(fid, text, {size = size, color = FG, lh = 1.35})
 			add = f.submitted
 			cancel = f.cancelled
 		}
@@ -619,5 +798,5 @@ composer :: proc(fid: Id, verb: string) -> (add, cancel: bool) {
 			if icon_button(.X, 30, "Cancel").clicked do cancel = true
 		}
 	}
-	return
+	return f, add, cancel
 }
