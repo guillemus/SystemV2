@@ -1,6 +1,6 @@
 # SystemV2
 
-Trello-style boards for one person, on macOS. Go, with [MyGo](https://github.com/egoist/mygo).
+Trello-style boards for one person, on macOS.
 
 ```sh
 mise run dev          # sample boards
