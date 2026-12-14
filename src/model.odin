@@ -473,6 +473,12 @@ set_card_body :: proc(c: Card_Id, v: string) {
 set_card_cover :: proc(c: Card_Id, f: int) {wrote(db.card_set_cover(c, f))}
 set_card_opened :: proc(c: Card_Id) {wrote(db.card_set_opened(c, now()))}
 
+set_card_completed :: proc(c: Card_Id, completed: bool) {
+	at: i64 = 0
+	if completed do at = now()
+	wrote(db.card_set_completed(c, at))
+}
+
 set_item_text :: proc(i: int, v: string) {
 	if item(i).text != v do wrote(db.item_set_text(i, v))
 }

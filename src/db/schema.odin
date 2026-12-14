@@ -51,16 +51,17 @@ List_Row :: struct {
 }
 
 Card_Row :: struct {
-	id:       Card_Id,
-	list:     List_Id,
-	title:    string,
-	body:     string,
-	pos:      f32,
-	labels:   i64, // a bit per label slot of its board
-	cover:    int, // a file, shown over the title
-	created:  i64,
-	opened:   i64,
-	archived: i64,
+	id:        Card_Id,
+	list:      List_Id,
+	title:     string,
+	body:      string,
+	pos:       f32,
+	labels:    i64, // a bit per label slot of its board
+	cover:     int, // a file, shown over the title
+	created:   i64,
+	opened:    i64,
+	archived:  i64,
+	completed: i64, // when it was marked complete, 0 while not
 }
 
 Label_Row :: struct {

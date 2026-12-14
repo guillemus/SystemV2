@@ -75,14 +75,14 @@ One read-only statement; rows print tab-separated under a header.
 
   boards(id, title, pos, archived, pinned)
   lists(id, board, title, pos, archived)
-  cards(id, list, title, body, pos, labels, cover, created, opened, archived)
+  cards(id, list, title, body, pos, labels, cover, created, opened, archived, completed)
   labels(id, board, slot, name, tint)
   items(id, card, text, done, pos)
   events(id, card, kind, text, at)        kind: 0 comment, 1 activity
   files(id, card, kind, path, name, size, w, h, count, added)
 
-Times are unix seconds; archived is 0 or when. A card's labels is a bit
-mask of its board's label slots.
+Times are unix seconds; archived and completed are 0 or when. A card's
+labels is a bit mask of its board's label slots.
 
   systemv2 sql "select id, title from cards where archived = 0"
 `,
@@ -113,9 +113,11 @@ Moves a card to the end of a list, on any board.
 	case "check", "uncheck":
 		return `Usage: systemv2 check CARD N
        systemv2 check ITEM
+       systemv2 check CARD
        systemv2 uncheck ...
 
 Ticks or unticks a card's N-th checklist item, from 1, or the item i12.
+With only a card, marks the card complete or incomplete.
 `,
 			true
 	case "label", "unlabel":
@@ -287,6 +289,8 @@ dispatch :: proc() {
 				else do set_item_done(i, cmd == "check")
 				return
 			}
+			if c := resolve_card(rest[0]); c != 0 do set_card_completed(c, cmd == "check")
+			return
 		}
 		if need(rest, 2, fmt.tprintf("%s CARD N", cmd)) do cmd_check(rest[0], rest[1], cmd == "check")
 	case "label", "unlabel":
@@ -528,12 +532,13 @@ card_json :: proc(b: ^strings.Builder, c: Card_Id) {
 	strings.write_byte(b, ']')
 	fmt.sbprintf(
 		b,
-		`,"items":%d,"done":%d,"comments":%d,"files":%d,"archived":%v}}`,
+		`,"items":%d,"done":%d,"comments":%d,"files":%d,"archived":%v,"completed":%v}}`,
 		k.items,
 		k.done,
 		k.comments,
 		k.files,
 		n.archived != 0,
+		n.completed != 0,
 	)
 }
 
@@ -543,6 +548,7 @@ card_line :: proc(c: Card_Id, indent: string) {
 	extra := make([dynamic]string, context.temp_allocator)
 	for l in card_labels(c) do append(&extra, fmt.tprintf("[%s]", label(l).name))
 	k := card_counts(c)
+	if n.completed != 0 do append(&extra, "complete")
 	if k.items > 0 do append(&extra, fmt.tprintf("%d/%d", k.done, k.items))
 	if k.comments > 0 do append(&extra, fmt.tprintf("%d comment%s", k.comments, k.comments == 1 ? "" : "s"))
 	if k.files > 0 do append(&extra, fmt.tprintf("%d file%s", k.files, k.files == 1 ? "" : "s"))

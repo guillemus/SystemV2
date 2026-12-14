@@ -14,7 +14,7 @@ Card :: struct {
 
 @(private = "file")
 CARD_SELECT :: `
-	SELECT c.id, c.list, c.title, c.body, c.pos, c.labels, c.cover, c.created, c.opened, c.archived,
+	SELECT c.id, c.list, c.title, c.body, c.pos, c.labels, c.cover, c.created, c.opened, c.archived, c.completed,
 		(SELECT count(*) FROM items i WHERE i.card = c.id) AS items,
 		(SELECT count(*) FROM items i WHERE i.card = c.id AND i.done != 0) AS done,
 		(SELECT count(*) FROM events e WHERE e.card = c.id AND e.kind = 0) AS comments,
@@ -53,8 +53,8 @@ card_pos_end :: proc(list: List_Id) -> (pos: f32, err: Error) {
 
 card_create :: proc(list: List_Id, title: string, pos: f32, created: i64) -> (Card_Id, Error) {
 	query :: `
-		INSERT INTO cards (list, title, body, pos, labels, cover, created, opened, archived)
-		VALUES (?, ?, '', ?, 0, 0, ?, 0, 0)`
+		INSERT INTO cards (list, title, body, pos, labels, cover, created, opened, archived, completed)
+		VALUES (?, ?, '', ?, 0, 0, ?, 0, 0, 0)`
 
 	id, err := dsql.insert(conn, query, list, title, pos, created)
 	return Card_Id(id), err
@@ -90,6 +90,10 @@ card_set_opened :: proc(id: Card_Id, at: i64) -> Error {
 
 card_set_archived :: proc(id: Card_Id, at: i64) -> Error {
 	return dsql.exec(conn, `UPDATE cards SET archived = ? WHERE id = ?`, at, id)
+}
+
+card_set_completed :: proc(id: Card_Id, at: i64) -> Error {
+	return dsql.exec(conn, `UPDATE cards SET completed = ? WHERE id = ?`, at, id)
 }
 
 card_delete :: proc(id: Card_Id) -> (err: Error) {

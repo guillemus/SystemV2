@@ -27,7 +27,8 @@ CREATE TABLE cards (
 	cover INTEGER NOT NULL,
 	created INTEGER NOT NULL,
 	opened INTEGER NOT NULL,
-	archived INTEGER NOT NULL
+	archived INTEGER NOT NULL,
+	completed INTEGER NOT NULL
 );
 CREATE INDEX cards_list ON cards (list);
 

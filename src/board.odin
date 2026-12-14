@@ -265,6 +265,7 @@ card_tile :: proc(c: Card_Id, slide: dui.Transition) -> Id {
 	sel := selected(.Card, int(c))
 	held := sel || dui.menu_open(ui, mid) || app.labels_for == c
 	chosen := picked(c)
+	hovered := dui.is_hovered(ui, card_ids[c])
 	border := BORDER
 	border_width: f32 = 1
 	fill := CARD
@@ -295,7 +296,7 @@ card_tile :: proc(c: Card_Id, slide: dui.Transition) -> Id {
 			transition = slide,
 		},
 	) {
-		card_face(c)
+		card_face(c, hovered)
 		if chosen do picked_mark()
 	}
 	cid := ui.last_id
@@ -354,7 +355,7 @@ PART :: dui.Transition {
 }
 
 @(private = "file")
-card_face :: proc(c: Card_Id) {
+card_face :: proc(c: Card_Id, hovered := false) {
 	n := card(c)
 	if cover := cover_of(c); cover != "" {
 		if dui.box(ui, {width = dui.grow(), height = dui.fixed(120), image = cover, fit = .Cover}) {}
@@ -366,7 +367,10 @@ card_face :: proc(c: Card_Id) {
 				for lb in ls do label_chip(label(lb).name, label(lb).tint, u64(lb))
 			}
 		}
-		txt(untitled(n.title), 14, FG, .Medium, 1.35, width = dui.grow(), wrap = true)
+		if dui.row(ui, {width = dui.grow()}) {
+			complete_toggle(c, hovered)
+			txt(untitled(n.title), 14, FG, .Medium, 1.35, width = dui.grow(), wrap = true)
+		}
 		k := card_counts(c)
 		if n.body != "" || k.items > 0 || k.comments > 0 || k.files > 0 {
 			if dui.row(ui, {gap = RELATED, align = .Center}) {
@@ -376,6 +380,63 @@ card_face :: proc(c: Card_Id) {
 				if k.files > 0 do badge(.Clip, fmt.tprintf("%d", k.files))
 			}
 		}
+	}
+}
+
+@(private = "file")
+TOGGLE_SIZE :: 16
+
+// complete_toggle is the circle before a card's title. It slides in on hover
+// and stays as a green tick once the card is complete.
+@(private = "file")
+complete_toggle :: proc(c: Card_Id, hovered: bool) {
+	completed := card(c).completed != 0
+	shown := hovered || completed
+	slot_width: f32 = 0
+	slot_opacity: f32 = 0.01
+	if shown {
+		slot_width = TOGGLE_SIZE + TIGHT
+		slot_opacity = 1
+	}
+
+	slot := dui.Box {
+		width = dui.fixed(slot_width),
+		height = dui.fixed(19),
+		align = .Center,
+		clip = true,
+		opacity = slot_opacity,
+		hidden = !shown,
+		transition = {properties = {.Size, .Opacity}, duration = 0.12, ease = dui.EASE_OUT},
+	}
+	toggle := dui.Box {
+		width = dui.fixed(TOGGLE_SIZE),
+		height = dui.fixed(TOGGLE_SIZE),
+		radius = TOGGLE_SIZE / 2,
+		align = .Center,
+		justify = .Center,
+		border = MUTED,
+		border_width = 1.5,
+		hover = {border = FG},
+		clickable = true,
+		cursor = .Pointer,
+		role = .Checkbox,
+		label = "Complete",
+	}
+	tip := "Mark complete"
+	if completed {
+		toggle.fill = TINTS[.Green]
+		toggle.border = TINTS[.Green]
+		toggle.hover = {}
+		tip = "Mark incomplete"
+	}
+
+	if dui.row(ui, slot) {
+		if dui.box(ui, toggle) {
+			if completed do icon(.Check, 11, BG, 3)
+		}
+		toggle_id := ui.last_id
+		dui.tooltip(ui, tip)
+		if dui.interact(ui, toggle_id).clicked do set_card_completed(c, !completed)
 	}
 }
 
@@ -401,7 +462,7 @@ card_ghost :: proc() {
 			box  = face,
 			lift = LIFT,
 		}
-		if dui.drag_preview(ui, preview) do card_face(drag.card)
+		if dui.drag_preview(ui, preview) do card_face(drag.card, hovered = true)
 		return
 	}
 
@@ -420,7 +481,7 @@ card_ghost :: proc() {
 			under.key = u64(depth)
 			if dui.box(ui, under) {}
 		}
-		if dui.column(ui, face) do card_face(drag.card)
+		if dui.column(ui, face) do card_face(drag.card, hovered = true)
 
 		badge_box := dui.Box {
 			position = .Absolute,
