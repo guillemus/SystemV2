@@ -5,9 +5,10 @@ import "libs:dui"
 
 // Keyboard navigation: H J K L move a selection, Enter goes a level deeper
 // into it and Escape comes back out: boards, a board's lists, a list's cards,
-// what's in a card, and typing. gg and G jump to the ends. On a board, o and O
-// add below or above, yy and p copy and paste, and V selects (pick.odin). dd
-// deletes anywhere (delete.odin), U undoes and Ctrl-R redoes.
+// what's in a card, and typing. Space marks a card or item done. gg and G jump
+// to the ends. On a board, o and O add below or above, yy and p copy and
+// paste, and V selects (pick.odin). dd deletes anywhere (delete.odin), U
+// undoes and Ctrl-R redoes.
 
 Spot_Kind :: enum u8 {
 	None,
@@ -21,7 +22,6 @@ Spot_Kind :: enum u8 {
 	Title,
 	Labels,
 	Description,
-	Check,
 	Item_Text,
 	Add_Item,
 	Attach,
@@ -74,6 +74,7 @@ Act :: enum u8 {
 	Up,
 	Down,
 	Enter,
+	Toggle,
 	First,
 	Last,
 	Pick,
@@ -195,6 +196,8 @@ read_act :: proc() -> (act: Act, ok: bool) {
 		return .Down, true
 	case dui.key_pressed(ui, .Enter):
 		return .Enter, true
+	case dui.key_pressed(ui, .Space):
+		return .Toggle, true
 	case dui.key_pressed(ui, .G, {.Shift}):
 		return .Last, true
 	case dui.key_pressed(ui, .G):
@@ -296,6 +299,13 @@ nav_keys :: proc() {
 		return
 	}
 
+	// Like dd, Space also works on what's under the pointer.
+	if act == .Toggle {
+		nav.reveal = nav.on
+		toggle_done(nav_target())
+		return
+	}
+
 	// Cards picked with the mouse move on Enter, wherever the keys are.
 	if act == .Enter && pick_active() {
 		pick_move_start()
@@ -321,6 +331,8 @@ nav_keys :: proc() {
 		dy = 1
 	case .Enter:
 		activate(c.spot)
+		return
+	case .Toggle:
 		return
 	case .First:
 		jump(c, grid, last = false)
@@ -443,8 +455,6 @@ activate :: proc(s: Spot) {
 		open_labels(app.card, dui.interact(ui, labels_button).rect)
 	case .Description:
 		focus_field(id("card-desc", s.id))
-	case .Check:
-		set_item_done(s.id, !item(s.id).done)
 	case .Item_Text:
 		edit_item(s.id)
 	case .Add_Item:
@@ -457,6 +467,17 @@ activate :: proc(s: Spot) {
 		focus_field(id("comment", s.id))
 	case .Comment:
 		edit_comment(s.id)
+	}
+}
+
+@(private = "file")
+toggle_done :: proc(s: Spot) {
+	#partial switch s.kind {
+	case .Card:
+		c := Card_Id(s.id)
+		set_card_completed(c, card(c).completed == 0)
+	case .Item_Text:
+		set_item_done(s.id, !item(s.id).done)
 	}
 }
 
@@ -544,7 +565,7 @@ sheet_grid :: proc(c: Card_Id) -> Grid {
 	n := int(c)
 	grid := make([dynamic][]Spot, context.temp_allocator)
 	append(&grid, spots({.Title, n}), spots({.Labels, n}), spots({.Description, n}))
-	for it in items_of(c) do append(&grid, spots({.Check, it}, {.Item_Text, it}))
+	for it in items_of(c) do append(&grid, spots({.Item_Text, it}))
 	append(&grid, spots({.Add_Item, n}), spots({.Attach, n}))
 	for f in files_of(c) do append(&grid, spots({.File, f}))
 	append(&grid, spots({.Comment_Box, n}))

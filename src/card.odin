@@ -382,9 +382,7 @@ check_item :: proc(it: int, preview := false) {
 	if dui.row(ui, {width = dui.grow(), padding = {TIGHT, 5, 0, 5}, gap = TIGHT, align = .Start}) {
 		if dui.here(ui).hovered do nav_hover(.Item_Text, it)
 		if dui.box(ui, {height = dui.fixed(line_h), justify = .Center}) {
-			on := selected(.Check, it)
-			if checkbox(n.done, ring = on) && !preview do set_item_done(it, !n.done)
-			show_selected(on)
+			if checkbox(n.done) && !preview do set_item_done(it, !n.done)
 		}
 		fid := id("item", it)
 		if editing {

@@ -393,7 +393,7 @@ badge :: proc(ic: Icon, text: string, key: u64 = 0, loc := #caller_location) {
 }
 
 // checkbox is a 16px box, white with a tick when on.
-checkbox :: proc(on: bool, key: u64 = 0, ring := false, loc := #caller_location) -> bool {
+checkbox :: proc(on: bool, key: u64 = 0, loc := #caller_location) -> bool {
 	b := dui.Box {
 		width     = dui.fixed(16),
 		height    = dui.fixed(16),
@@ -410,7 +410,6 @@ checkbox :: proc(on: bool, key: u64 = 0, ring := false, loc := #caller_location)
 	else do b.border, b.border_width, b.hover = INPUT, 1.5, {
 			border = MUTED,
 		}
-	if ring do b.border, b.border_width, b.hover = RING, 1.5, {}
 	if dui.box(ui, b, loc) {
 		if on do icon(.Check, 12, BG, 2.6)
 	}

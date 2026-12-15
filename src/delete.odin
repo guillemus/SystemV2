@@ -49,7 +49,7 @@ delete_pressed :: proc() {
 
 		set_card_body(c, "")
 		delete_say("Deleted description")
-	case .Check, .Item_Text:
+	case .Item_Text:
 		delete_item(target.id)
 		delete_say("Deleted item")
 	case .File:
