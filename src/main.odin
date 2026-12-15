@@ -31,6 +31,7 @@ App :: struct {
 	new_board:    Board_Id, // just made: gone again if left unnamed
 	renaming:     Board_Id,
 	list_rename:  List_Id,
+	moving:       List_Move,
 	adding_card:  List_Id,
 	card_at:      int, // where among the list’s cards the new one goes
 	card_opened:  int, // so each opening of its composer fades in again
@@ -86,9 +87,10 @@ step_place :: proc(from, to: ^[dynamic]Place) {
 set_place :: proc(p: Place, remember := true) {
 	if remember && p != app.at do remember_place()
 	app.at = p
-	if p.card != 0 && card_gone(p.card) do app.card = 0
+	if p.card != 0 && (card_gone(p.card) || board_of(p.card) != p.board) do app.card = 0
 	if p.board != 0 && board_gone(p.board) do app.at = {}
 	app.viewer = 0
+	close_list_move()
 	app.adding_card, app.adding_list, app.list_rename, app.renaming = 0, false, 0, 0
 	close_card_edits()
 	blur_field()
@@ -209,6 +211,7 @@ frame :: proc(u: ^dui.UI) {
 			archived_screen()
 		}
 	}
+	list_move_picker()
 	card_modal()
 	viewer()
 	label_picker()

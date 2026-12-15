@@ -56,13 +56,14 @@ board_screen :: proc() {
 			if at == len(lists) && list_composer() do submit = true
 		}
 		board_nodes[1] = ui.last_id
+		if res.dragging >= 0 && !ui.drag.dropped do list_ghost(lists[res.dragging])
 		if res.moved && res.from >= 0 && res.from < len(lists) do move_list(lists[res.from], res.to)
 		if !app.adding_list do add_list_button(len(lists))
 	}
 	board_nodes[0] = ui.last_id
-	list_ghost(lists)
 	card_ghost()
 	pick_hint()
+	move_notice()
 	// Last, as adding a list changes `lists`.
 	if submit {
 		added := new_list(b, app.draft, app.list_at)
@@ -450,7 +451,7 @@ card_ghost :: proc() {
 	if picked(drag.card) do count = len(pick_ordered())
 
 	face := dui.Box {
-		width        = dui.grow(),
+		width        = dui.fixed(ui.drag.rect.w),
 		radius       = 8,
 		fill         = CARD_HOVER,
 		border       = INPUT,
@@ -458,25 +459,17 @@ card_ghost :: proc() {
 		clip         = true,
 	}
 	if count == 1 {
-		preview := dui.Drag_Preview {
-			box  = face,
-			lift = LIFT,
-		}
-		if dui.drag_preview(ui, preview) do card_face(drag.card, hovered = true)
+		if dui.drag_preview(ui, lifted(face)) do card_face(drag.card, hovered = true)
 		return
 	}
 
 	// Several cards travel as a stack, with their number on it.
-	stack := dui.Drag_Preview {
-		lift = LIFT,
-	}
-	if dui.drag_preview(ui, stack) {
+	if dui.drag_preview(ui, lifted({})) {
 		behind := min(count - 1, 2)
 		for depth := behind; depth > 0; depth -= 1 {
 			under := face
 			under.position = .Absolute
 			under.offset = {f32(depth) * 6, f32(depth) * 6}
-			under.width = dui.fixed(ui.drag.rect.w)
 			under.height = dui.fixed(ui.drag.rect.h)
 			under.key = u64(depth)
 			if dui.box(ui, under) {}
@@ -499,26 +492,31 @@ card_ghost :: proc() {
 	}
 }
 
-// How a dragged card, list or board rises under the pointer.
-LIFT :: dui.Look {
-	shadow = {color = {0, 0, 0, 160}, offset = {0, 12}, blur = 28},
-	translate = {0, -3},
-	transform = {rotate = TILT},
+// Tilt around the grab point so even the header of a tall list stays under
+// the pointer. Keep the pivot fixed throughout the lift animation.
+lifted :: proc(box: dui.Box, tilt: f32 = TILT) -> dui.Drag_Preview {
+	r := ui.drag.rect
+	origin: Vec2
+	if tilt != 0 && r.w > 0 && r.h > 0 {
+		origin = (ui.drag.start - Vec2{r.x, r.y}) / Vec2{r.w, r.h} - Vec2{0.5, 0.5}
+	}
+	preview := dui.Drag_Preview {
+		box = box,
+		lift = {
+			shadow = {color = {0, 0, 0, 160}, offset = {0, 12}, blur = 28},
+			transform = {rotate = tilt, origin = origin},
+		},
+	}
+	preview.box.transform.origin = origin
+	return preview
 }
 
 // list_ghost is the dragged list under the pointer. dui drops a dragged
 // item's own clipping when it lifts it, so the list is drawn again here.
 @(private = "file")
-list_ghost :: proc(lists: []List_Id) {
-	held, dragging := dui.dragging(ui, dui.Reorder_Drag)
-	// A checklist item being dragged is a reorder too.
-	if !dragging || held.list != board_nodes[1] do return
-
-	if held.index < 0 || held.index >= len(lists) do return
-
-	l := lists[held.index]
-	preview := dui.Drag_Preview {
-		box = {
+list_ghost :: proc(l: List_Id) {
+	preview := lifted(
+		{
 			dir = .Column,
 			padding = dui.all(TIGHT),
 			gap = TIGHT,
@@ -528,8 +526,7 @@ list_ghost :: proc(lists: []List_Id) {
 			border_width = 1,
 			clip = true,
 		},
-		lift = LIFT,
-	}
+	)
 	if dui.drag_preview(ui, preview) {
 		if dui.row(ui, {width = dui.grow(), height = dui.fixed(30), padding = {RELATED, 0, 0, 0}, align = .Center}) {
 			txt(untitled(list(l).title), 13.5, FG, .Semibold, width = dui.grow())
@@ -706,9 +703,10 @@ list_head :: proc(l: List_Id) {
 			if double_clicked_title(l, ui.last_id) do rename_list(l)
 		}
 		more := icon_button(.Dots, 26, "List menu")
-		if dui.menu(ui, more, {align = .Start}) {
+		if dui.menu(ui, more, {id = id("list-menu", int(l)), align = .Start}) {
 			if dui.menu_item(ui, "Add a card") do start_card(l)
 			if dui.menu_item(ui, "Rename list") do rename_list(l)
+			if dui.menu_item(ui, "Move list to…") do open_list_move(l, more.id)
 			if dui.menu_item(ui, "Copy reference") do list_copy(l)
 			dui.menu_separator(ui)
 			if dui.menu_item(ui, "Archive list") do archive_list(l)

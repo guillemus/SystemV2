@@ -40,12 +40,12 @@ boards_screen :: proc() {
 					gap = TILE_GAP,
 					row_gap = TILE_GAP,
 				},
-				{threshold = 6},
+				{threshold = 6, free = true},
 			) {
 				for b, i in bs do board_tile(b, i)
 				new_board_tile(len(bs))
 			}
-			board_ghost(bs)
+			if res.dragging >= 0 && !ui.drag.dropped do board_ghost(bs[res.dragging])
 			if res.moved && res.from >= 0 && res.from < len(bs) do move_board(bs[res.from], res.to)
 
 			sel := selected(.Archived)
@@ -148,30 +148,19 @@ board_tile :: proc(b: Board_Id, index: int) {
 // board_ghost is the dragged tile under the pointer. dui drops a dragged
 // item's own clipping when it lifts it, so the tile is drawn again here.
 @(private = "file")
-board_ghost :: proc(bs: []Board_Id) {
-	held, dragging := dui.dragging(ui, dui.Reorder_Drag)
-	if !dragging || held.index < 0 || held.index >= len(bs) do return
-	preview := dui.Drag_Preview {
-		box = {
-			dir = .Column,
-			radius = 10,
-			fill = CARD,
-			border = INPUT,
-			border_width = 1,
-			border_above = true,
-			clip = true,
-		},
-		lift = LIFT,
-	}
+board_ghost :: proc(b: Board_Id) {
 	// Tiles are wide, so half the tilt reads the same.
-	preview.lift.transform.rotate = TILT / 2
+	preview := lifted(
+		{dir = .Column, radius = 10, fill = CARD, border = INPUT, border_width = 1, border_above = true, clip = true},
+		TILT / 2,
+	)
 	if dui.drag_preview(ui, preview) {
-		tile_lists(bs[held.index])
+		tile_lists(b)
 		if dui.row(
 			ui,
 			{width = dui.grow(), height = dui.fixed(TILE_NAME_H), padding = {RELATED, 0, TIGHT, 0}, align = .Center},
 		) {
-			tile_title(bs[held.index])
+			tile_title(b)
 		}
 	}
 }

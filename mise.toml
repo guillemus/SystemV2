@@ -4,9 +4,12 @@ odin = "dev-2026-12"
 # SV2_DB picks the store (default ~/Library/Application Support/SystemV2/boards.db),
 # SV2_SEED fills an empty one, SV2_NOW pins the date, SV2_SIZE fixes the window (WxH).
 [env]
+# Keep SQLite and Odin on the same deployment target. The nightly compiler
+# can otherwise mark the app as requiring a newer macOS than the build host.
+MACOSX_DEPLOYMENT_TARGET = "15.0"
 # dui, the UI library, checked out next to this repo.
 # dsql, the SQLite layer, is checked out next to it; build: holds the SQLite it links.
-LIBS = "-collection:libs={{config_root}}/../dui/build/dist -collection:dsql={{config_root}}/../dsql -collection:app={{config_root}}/src -collection:build={{config_root}}/build -define:DSQL_SQLITE_LIB=build:libsqlite3.a"
+LIBS = "-minimum-os-version:15.0 -collection:libs={{config_root}}/../dui/build/dist -collection:dsql={{config_root}}/../dsql -collection:app={{config_root}}/src -collection:build={{config_root}}/build -define:DSQL_SQLITE_LIB=build:libsqlite3.a"
 
 [tasks."dui:sync"]
 description = "Pull the latest dui next to this repo and rebuild its dist"
@@ -113,9 +116,12 @@ case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "add ~/.local/bin to your P
 """
 
 [tasks.test]
-description = "Run the db tests"
+description = "Run the database and UI tests"
 depends = ["build:sqlite"]
-run = 'odin test src/db -out:build/db-test -define:ODIN_TEST_THREADS=1 $LIBS'
+run = [
+  'odin test src/db -out:build/db-test -define:ODIN_TEST_THREADS=1 $LIBS',
+  'odin test src -out:build/ui-test -define:ODIN_TEST_THREADS=1 $LIBS',
+]
 
 [tasks.format]
 description = "Format the Odin sources"

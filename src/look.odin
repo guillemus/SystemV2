@@ -344,6 +344,7 @@ button :: proc(
 	primary := false,
 	key: u64 = 0,
 	ring := false,
+	disabled := false,
 	loc := #caller_location,
 ) -> dui.Result {
 	fill := primary ? PRIMARY : SECONDARY
@@ -359,6 +360,8 @@ button :: proc(
 			border = ring ? RING : {},
 			border_width = ring ? 1.5 : 0,
 			hover = {fill = primary ? PRIMARY_HOVER : ACCENT},
+			disabled = disabled,
+			opacity = disabled ? 0.35 : 1,
 			clickable = true,
 			cursor = .Pointer,
 			role = .Button,

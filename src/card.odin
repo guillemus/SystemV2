@@ -17,7 +17,7 @@ SEND :: dui.Timing {
 	ease     = dui.LINEAR,
 }
 @(private = "file")
-SLIDE :: dui.Timing {
+COMMENT_SLIDE :: dui.Timing {
 	duration = 0.18,
 	ease     = dui.EASE_OUT,
 }
@@ -296,10 +296,21 @@ sheet_checklist :: proc(c: Card_Id) {
 		if dui.column(ui, rows) {
 			items := items_of(c)
 			res: dui.Reorder
-			if dui.reorder(ui, &res, {width = dui.grow()}, {threshold = 6}) {
+			if dui.reorder(ui, &res, {width = dui.grow()}, {threshold = 6, free = true}) {
+				held, dragging := dui.dragging(ui, dui.Reorder_Drag)
 				for it, i in items {
-					if dui.reorder_item(ui, i, {width = dui.grow(), key = u64(it)}) do check_item(it)
+					// Slide the neighbours, but land the bare text in its gap.
+					// Returning it from the pointer would draw it across other labels.
+					slide := SLIDE
+					slide.off = dragging && held.list == dui.current_id(ui) && held.index == i
+					if dui.reorder_item(ui, i, {width = dui.grow(), key = u64(it), fill = POPOVER, transition = slide}) do check_item(it)
 				}
+			}
+			// DUI leaves a gap for the row. Give the lifted text an opaque
+			// background so it stays legible when it crosses another row.
+			if res.dragging >= 0 && !ui.drag.dropped {
+				preview := lifted({fill = SECONDARY, radius = 7, border = INPUT, border_width = 1}, 0)
+				if dui.drag_preview(ui, preview) do check_item(items[res.dragging], preview = true)
 			}
 			if res.moved && res.from >= 0 && res.from < len(items) do move_item(items[res.from], res.to)
 
@@ -360,9 +371,9 @@ checklist_progress :: proc(c: Card_Id) {
 }
 
 @(private = "file")
-check_item :: proc(it: int) {
+check_item :: proc(it: int, preview := false) {
 	n := item(it)
-	editing := app.item_editing == it
+	editing := !preview && app.item_editing == it
 
 	// As tall as the first line of text, so the checkbox stays next to it.
 	line_h: f32 = 22
@@ -372,7 +383,7 @@ check_item :: proc(it: int) {
 		if dui.here(ui).hovered do nav_hover(.Item_Text, it)
 		if dui.box(ui, {height = dui.fixed(line_h), justify = .Center}) {
 			on := selected(.Check, it)
-			if checkbox(n.done, ring = on) do set_item_done(it, !n.done)
+			if checkbox(n.done, ring = on) && !preview do set_item_done(it, !n.done)
 			show_selected(on)
 		}
 		fid := id("item", it)
@@ -407,6 +418,7 @@ check_item :: proc(it: int) {
 			if dui.box(ui, text) {
 				txt(n.text, 13.5, FG, width = dui.grow(), wrap = true)
 			}
+			if preview do return
 			show_selected(sel)
 			if dui.interact(ui, ui.last_id).clicked do edit_item(it)
 			if dui.context_menu(ui, {id = id("item-menu", it)}) {
@@ -615,7 +627,7 @@ comment :: proc(e: int, sent: f32) {
 		key        = u64(e),
 		opacity    = arriving ? max((sent - 0.4) / 0.6, dui.MIN_OPACITY) : 1,
 		// The one arriving appears in place, without sliding.
-		transition = arriving ? {} : {timing = SLIDE, properties = {.Position}},
+		transition = arriving ? {} : {timing = COMMENT_SLIDE, properties = {.Position}},
 	},
 	) {
 		if dui.here(ui).hovered do nav_hover(.Comment, e)

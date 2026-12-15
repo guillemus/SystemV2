@@ -125,6 +125,12 @@ history_step :: proc(from, to: ^[dynamic]Step, undo: bool) {
 history_undo :: proc() {history_step(&hist.undo, &hist.redo, true)}
 history_redo :: proc() {history_step(&hist.redo, &hist.undo, false)}
 
+// An Undo button belongs to one particular step, even if another edit arrives via the CLI.
+latest_step :: proc() -> i64 {
+	if len(hist.undo) == 0 do return 0
+	return hist.undo[len(hist.undo) - 1].to
+}
+
 history_keys :: proc() {
 	if app.search do return
 	can := dui.edit_commands(ui)

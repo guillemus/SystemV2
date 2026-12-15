@@ -220,7 +220,7 @@ read_act :: proc() -> (act: Act, ok: bool) {
 // nav_keys runs last, so an open menu or field takes its keys first.
 nav_keys :: proc() {
 	nav.reveal = false
-	if editing_id() != 0 do return
+	if editing_id() != 0 || app.moving.list != 0 do return
 
 	if dui.key_pressed(ui, .Escape) {
 		step_out()
