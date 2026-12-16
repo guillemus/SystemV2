@@ -59,6 +59,8 @@ drag_preview :: proc(t: ^testing.T) {
 	// Release over the Add row, one row past the last insertion slot.
 	drag_label(t, &h, "First item", {0, 96})
 	testing.expect_value(t, items_of(c)[2], it)
+
+	pin_drag(t)
 }
 
 @(private = "file")
@@ -111,4 +113,44 @@ drag_label :: proc(t: ^testing.T, h: ^dt.Harness, label: string, delta: Vec2, ca
 	dt.advance(h, 0.3)
 	settled := painted_once(t, h, label)
 	if app.card != 0 do testing.expect_value(t, released, settled)
+}
+
+// The model's cache lives on the first test's temp allocator, so this runs inside it.
+@(private = "file")
+pin_drag :: proc(t: ^testing.T) {
+	alpha := new_board("Alpha")
+	beta := new_board("Beta")
+	gamma := new_board("Gamma")
+	pin_toggle(alpha)
+	pin_toggle(beta)
+	pin_toggle(gamma)
+
+	h: dt.Harness
+	dt.start(&h, pins_screen, size = {1440, 900})
+	defer dt.stop(&h)
+	h.ui.styles = styles()
+
+	dt.frame(&h)
+	dt.advance(&h, 1)
+	start := painted_once(t, &h, "Alpha")
+	last := painted_once(t, &h, "Gamma")
+	from := Vec2{start.x + 8, start.y + 6}
+	to := Vec2{last.x + last.w, from.y}
+	dt.move(&h, from)
+	dt.press(&h, from)
+	dt.move(&h, from + {20, 0})
+	dt.move(&h, to)
+	dt.advance(&h, 0.3)
+	dt.release(&h, to)
+	dt.advance(&h, 0.3)
+
+	testing.expect_value(t, board(beta).pinned, 1)
+	testing.expect_value(t, board(gamma).pinned, 2)
+	testing.expect_value(t, board(alpha).pinned, 3)
+}
+
+@(private = "file")
+pins_screen :: proc(u: ^dui.UI, _: rawptr) {
+	ui = u
+	top_bar()
 }

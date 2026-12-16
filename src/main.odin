@@ -236,6 +236,7 @@ global_keys :: proc() {
 		else do open_search()
 	}
 	history_keys()
+	pin_keys()
 	paste_keys()
 	nav := dui.navigated(ui)
 	if dui.key_pressed(ui, .Left_Bracket, {.Cmd}) do nav = -1
