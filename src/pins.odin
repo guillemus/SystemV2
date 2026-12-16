@@ -4,7 +4,7 @@ import "app:db"
 import "core:slice"
 import "libs:dui"
 
-// Up to five boards pinned to the top bar, dragged to reorder. Cmd+1 to Cmd+5 open them.
+// Up to five boards pinned to the top bar, dragged to reorder. Keys in pin_keys.
 
 PIN_LIMIT :: 5
 
@@ -71,13 +71,61 @@ pins_bar :: proc(room: f32) {
 	if res.moved do pins_reorder(drawn, res)
 }
 
-// pin_keys opens the nth pinned board on Cmd+n.
+// pin_keys opens the nth pinned board on Cmd+n, and the one before or after on Cmd+I and Cmd+O.
+// With Shift, Cmd+I and Cmd+O move the open board's pin instead.
 pin_keys :: proc() {
-	keys := [PIN_LIMIT]dui.Key{.N1, .N2, .N3, .N4, .N5}
 	pinned := pinned_boards()
+	keys := [PIN_LIMIT]dui.Key{.N1, .N2, .N3, .N4, .N5}
 	for key, i in keys {
 		if i < len(pinned) && dui.key_pressed(ui, key, {.Cmd}) do go_board(pinned[i])
 	}
+
+	step := 0
+	if dui.key_pressed(ui, .I, {.Cmd}) do step = -1
+	if dui.key_pressed(ui, .O, {.Cmd}) do step = 1
+	if step != 0 do pin_step(pinned, step)
+
+	shift := 0
+	if dui.key_pressed(ui, .I, {.Cmd, .Shift}) do shift = -1
+	if dui.key_pressed(ui, .O, {.Cmd, .Shift}) do shift = 1
+	if shift != 0 do pin_shift(pinned, shift)
+}
+
+// pin_open is where the open board is among the pinned ones, or -1.
+@(private = "file")
+pin_open :: proc(pinned: []Board_Id) -> int {
+	if app.screen != .Board do return -1
+
+	at, _ := slice.linear_search(pinned, app.board)
+	return at
+}
+
+// pin_step opens the pinned board step places away, wrapping around. Off the pins, Cmd+O
+// opens the first and Cmd+I the last.
+@(private = "file")
+pin_step :: proc(pinned: []Board_Id, step: int) {
+	if len(pinned) == 0 do return
+
+	at := pin_open(pinned)
+	next := 0
+	if at >= 0 {
+		next = (at + step + len(pinned)) % len(pinned)
+	} else if step < 0 {
+		next = len(pinned) - 1
+	}
+	go_board(pinned[next])
+}
+
+// pin_shift moves the open board's pin step places, stopping at the ends.
+@(private = "file")
+pin_shift :: proc(pinned: []Board_Id, step: int) {
+	at := pin_open(pinned)
+	to := at + step
+	if at < 0 || to < 0 || to >= len(pinned) do return
+
+	order := slice.clone(pinned, context.temp_allocator)
+	slice.swap(order, at, to)
+	pins_number(order)
 }
 
 // pins_reorder numbers the pinned boards again in the order they're drawn after a drag.
@@ -85,7 +133,12 @@ pin_keys :: proc() {
 pins_reorder :: proc(drawn: [dynamic]Board_Id, res: dui.Reorder) {
 	order := drawn
 	dui.reorder_apply(&order, res)
+	pins_number(order[:])
+}
 
+// pins_number gives the pinned boards in order their places 1, 2, 3…, skipping unpinned ones.
+@(private = "file")
+pins_number :: proc(order: []Board_Id) {
 	check(db.begin())
 	place: i64 = 0
 	for b in order {
