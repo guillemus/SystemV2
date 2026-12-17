@@ -362,17 +362,38 @@ PART :: dui.Transition {
 @(private = "file")
 card_face :: proc(c: Card_Id) {
 	n := card(c)
-	if cover := cover_of(c); cover != "" {
+	cover := cover_of(c)
+	if cover != "" {
 		if dui.box(ui, {width = dui.grow(), height = dui.fixed(120), image = cover, fit = .Cover}) {}
 	}
+	ls := card_labels(c)
+
+	// The complete circle sits over the first row, so that row always stops
+	// short of it and nothing moves when it shows.
+	labels_gutter: f32 = 0
+	title_gutter: f32 = 0
+	if cover == "" && len(ls) > 0 {
+		labels_gutter = TOGGLE_SIZE + TIGHT
+	} else if cover == "" {
+		title_gutter = TOGGLE_SIZE + TIGHT
+	}
+
 	if dui.column(ui, {width = dui.grow(), padding = dui.all(RELATED), gap = TIGHT}) {
-		ls := card_labels(c)
 		if len(ls) > 0 {
-			if dui.row(ui, {width = dui.grow(), wrap = true, gap = TIGHT, row_gap = TIGHT}) {
+			labels_row := dui.Box {
+				width   = dui.grow(),
+				padding = {0, 0, labels_gutter, 0},
+				wrap    = true,
+				gap     = TIGHT,
+				row_gap = TIGHT,
+			}
+			if dui.row(ui, labels_row) {
 				for lb in ls do label_chip(label(lb).name, label(lb).tint, u64(lb))
 			}
 		}
-		txt(untitled(n.title), 14, FG, .Medium, 1.35, width = dui.grow(), wrap = true)
+		if dui.box(ui, {width = dui.grow(), padding = {0, 0, title_gutter, 0}}) {
+			txt(untitled(n.title), 14, FG, .Medium, 1.35, width = dui.grow(), wrap = true)
+		}
 		k := card_counts(c)
 		if n.body != "" || k.items > 0 || k.comments > 0 || k.files > 0 {
 			if dui.row(ui, {gap = RELATED, align = .Center}) {
