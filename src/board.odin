@@ -297,8 +297,12 @@ card_tile :: proc(c: Card_Id, slide: dui.Transition) -> Id {
 			transition = slide,
 		},
 	) {
-		card_face(c, hovered)
-		if chosen do picked_mark()
+		card_face(c)
+		if chosen {
+			picked_mark()
+		} else {
+			complete_toggle(c, hovered)
+		}
 	}
 	cid := ui.last_id
 	show_selected(sel)
@@ -356,7 +360,7 @@ PART :: dui.Transition {
 }
 
 @(private = "file")
-card_face :: proc(c: Card_Id, hovered := false) {
+card_face :: proc(c: Card_Id) {
 	n := card(c)
 	if cover := cover_of(c); cover != "" {
 		if dui.box(ui, {width = dui.grow(), height = dui.fixed(120), image = cover, fit = .Cover}) {}
@@ -368,10 +372,7 @@ card_face :: proc(c: Card_Id, hovered := false) {
 				for lb in ls do label_chip(label(lb).name, label(lb).tint, u64(lb))
 			}
 		}
-		if dui.row(ui, {width = dui.grow()}) {
-			complete_toggle(c, hovered)
-			txt(untitled(n.title), 14, FG, .Medium, 1.35, width = dui.grow(), wrap = true)
-		}
+		txt(untitled(n.title), 14, FG, .Medium, 1.35, width = dui.grow(), wrap = true)
 		k := card_counts(c)
 		if n.body != "" || k.items > 0 || k.comments > 0 || k.files > 0 {
 			if dui.row(ui, {gap = RELATED, align = .Center}) {
@@ -387,37 +388,35 @@ card_face :: proc(c: Card_Id, hovered := false) {
 @(private = "file")
 TOGGLE_SIZE :: 16
 
-// complete_toggle is the circle before a card's title. It slides in on hover
-// and stays as a green tick once the card is complete.
+// complete_toggle is the circle in a card's top-right corner, painted over the
+// face so the title never moves. It fades in on hover and stays as a green
+// tick once the card is complete.
 @(private = "file")
 complete_toggle :: proc(c: Card_Id, hovered: bool) {
 	completed := card(c).completed != 0
 	shown := hovered || completed
-	slot_width: f32 = 0
-	slot_opacity: f32 = 0.01
-	if shown {
-		slot_width = TOGGLE_SIZE + TIGHT
-		slot_opacity = 1
-	}
+	opacity: f32 = 0.01
+	if shown do opacity = 1
 
-	slot := dui.Box {
-		width = dui.fixed(slot_width),
-		height = dui.fixed(19),
-		align = .Center,
-		clip = true,
-		opacity = slot_opacity,
-		hidden = !shown,
-		transition = {properties = {.Size, .Opacity}, duration = 0.12, ease = dui.EASE_OUT},
-	}
+	// Centered on the first line of the card, level with a label or the title.
+	first_line: f32 = 19
 	toggle := dui.Box {
+		position = .Absolute,
+		anchor = {1, 0},
+		pivot = {1, 0},
+		offset = {-RELATED, RELATED + (first_line - TOGGLE_SIZE) / 2},
 		width = dui.fixed(TOGGLE_SIZE),
 		height = dui.fixed(TOGGLE_SIZE),
 		radius = TOGGLE_SIZE / 2,
 		align = .Center,
 		justify = .Center,
+		fill = CARD_HOVER,
 		border = MUTED,
 		border_width = 1.5,
 		hover = {border = FG},
+		opacity = opacity,
+		hidden = !shown,
+		transition = {properties = {.Opacity}, duration = 0.12, ease = dui.EASE_OUT},
 		clickable = true,
 		cursor = .Pointer,
 		role = .Checkbox,
@@ -431,14 +430,12 @@ complete_toggle :: proc(c: Card_Id, hovered: bool) {
 		tip = "Mark incomplete"
 	}
 
-	if dui.row(ui, slot) {
-		if dui.box(ui, toggle) {
-			if completed do icon(.Check, 11, BG, 3)
-		}
-		toggle_id := ui.last_id
-		dui.tooltip(ui, tip)
-		if dui.interact(ui, toggle_id).clicked do set_card_completed(c, !completed)
+	if dui.box(ui, toggle) {
+		if completed do icon(.Check, 11, BG, 3)
 	}
+	toggle_id := ui.last_id
+	dui.tooltip(ui, tip)
+	if dui.interact(ui, toggle_id).clicked do set_card_completed(c, !completed)
 }
 
 // card_ghost is the dragged card, lifted under the pointer above everything.
@@ -459,7 +456,10 @@ card_ghost :: proc() {
 		clip         = true,
 	}
 	if count == 1 {
-		if dui.drag_preview(ui, lifted(face)) do card_face(drag.card, hovered = true)
+		if dui.drag_preview(ui, lifted(face)) {
+			card_face(drag.card)
+			complete_toggle(drag.card, hovered = true)
+		}
 		return
 	}
 
@@ -474,7 +474,10 @@ card_ghost :: proc() {
 			under.key = u64(depth)
 			if dui.box(ui, under) {}
 		}
-		if dui.column(ui, face) do card_face(drag.card, hovered = true)
+		if dui.column(ui, face) {
+			card_face(drag.card)
+			complete_toggle(drag.card, hovered = true)
+		}
 
 		badge_box := dui.Box {
 			position = .Absolute,
